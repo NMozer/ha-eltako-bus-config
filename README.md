@@ -4,7 +4,9 @@
 
 [![Marketplace / HACS Custom](https://img.shields.io/badge/Marketplace%20%2F%20HACS-Custom-41BDF5.svg)](https://github.com/NMozer/ha-eltako-bus-config)
 
-Eine Home-Assistant-Integration zum Konfigurieren von Eltako-Reiheneinbaugeräten der Baureihe 14 – eine Alternative zur Windows-Software PCT14 für deren Kernfunktionen. Bedient wird sie über ein eigenes Seitenpanel („Eltako Bus“ in der Sidebar):
+**Deutsch** · [English](README.en.md)
+
+Eine Home-Assistant-Integration zum Konfigurieren von Eltako-Reiheneinbaugeräten der Baureihe 14 – eine Alternative zur Windows-Software PCT14 für deren Kernfunktionen. Bedient wird sie über ein eigenes Seitenpanel („Eltako Bus“ in der Sidebar). Das Panel folgt der Sprache von Home Assistant: Deutsch bei Deutsch, sonst Englisch.
 
 | Aufgabe (wie in PCT14) | Im Bus-Konfigurator |
 |---|---|
@@ -163,6 +165,8 @@ pytest
 ```
 
 `tests/simbus.py` simuliert FAM14 und Aktoren (Bussperre, Discovery, Speicher lesen und schreiben, Funktelegramme, Echo).
+
+**Übersetzungen:** Deutsch ist die Ausgangssprache von Panel und Backend. Das Panel fasst seine Texte in `t("…")`; `frontend/eltako-bus-config-i18n.js` ordnet jedem deutschen Text (auch den Katalogbezeichnungen und Meldungen des Backends) die englische Fassung zu. Fehlt ein Eintrag, erscheint der deutsche Text. Neue Panel-Texte brauchen dort einen Eintrag.
 
 ## Dank
 
