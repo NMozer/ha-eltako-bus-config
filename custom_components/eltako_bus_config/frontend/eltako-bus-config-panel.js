@@ -1044,7 +1044,7 @@ class EltakoPctPanel extends HTMLElement {
         try {
           const data = await this._ws("project/export");
           const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 1)], { type: "application/json" }));
-          const link = document.createElement("a"); link.href = url; link.download = `eltako-projekt-${new Date().toISOString().slice(0, 10)}.json`; link.click();
+          const link = document.createElement("a"); link.href = url; link.download = t("eltako-projekt-{date}.json", { date: new Date().toISOString().slice(0, 10) }); link.click();
           setTimeout(() => URL.revokeObjectURL(url), 2000);
         } catch (e) { s.error = this._msg(e); this.render(); }
         break;
@@ -1155,7 +1155,10 @@ class EltakoPctPanel extends HTMLElement {
       case "use-sender": s.dialog.e.id = v; s.dialog.listen = null; this.render(); break;
       case "probe": { const r = await this._run(() => this._ws("probe")); if (r) { s.probe = r; const i = await this._ws("info"); s.info = i; this.render(); } break; }
       case "bk-create": {
-        const name = this.shadowRoot.querySelector("[data-a=bk-name]")?.value || undefined;
+        // Default name built here (same format as the backend's) so that it is translated.
+        const now = new Date(); const p2 = (n) => String(n).padStart(2, "0");
+        const name = this.shadowRoot.querySelector("[data-a=bk-name]")?.value
+          || t("Sicherung {date}", { date: `${p2(now.getDate())}.${p2(now.getMonth() + 1)}.${now.getFullYear()} ${p2(now.getHours())}:${p2(now.getMinutes())}` });
         const r = await this._run(() => this._ws("backup/create", name ? { name } : {}), (x) => t("Sicherung mit {n} Geräten erstellt", { n: x.devices }));
         if (r) { const dv = await this._ws("devices"); s.devices = dv.devices; s.info.state = dv.state; await this._loadBackups(); }
         break;
