@@ -1,4 +1,6 @@
 // Bus-Konfigurator für Eltako – Home Assistant Seitenpanel (ohne Build-Schritt, reines Web Component)
+import { EN, EN_PATTERNS } from "./eltako-bus-config-i18n.js";
+
 const D = "eltako_bus_config";
 
 const esc = (v) =>
@@ -9,10 +11,57 @@ const spaced = (h) => (h ? h.match(/../g).join(" ").toUpperCase() : "– – –
 const idStr = (b) => b.slice(0, 4).map((x) => x.toString(16).padStart(2, "0").toUpperCase()).join("-");
 const cleanHex = (s) => String(s || "").replace(/[\s\-:]/g, "").toLowerCase();
 const isEmptyRow = (h) => !h || /^0+$/.test(h);
-const fmtDate = (s) => (s ? new Date(s).toLocaleString("de-DE") : "–");
+const fmtDate = (s) => (s ? new Date(s).toLocaleString(LOCALE) : "–");
 const u8ToHex = (u) => Array.from(u, (x) => x.toString(16).padStart(2, "0")).join("");
 const hexToU8 = (h) => new Uint8Array((h.match(/../g) || []).map((x) => parseInt(x, 16)));
 const FAM_BAUD = 57600;
+
+// ------------------------------------------------------------------ i18n
+// German is the source language of the panel and the backend. Home Assistant
+// set to German shows German; every other language falls back to English.
+let LANG = "de";
+let LOCALE = "de-DE";
+const fill = (s, p) => (p ? s.replace(/\{(\w+)\}/g, (m, k) => (k in p ? String(p[k]) : m)) : s);
+const t = (s, p) => fill(LANG === "de" ? s : (EN[s] ?? s), p);
+// Backend strings (catalog labels, progress and error messages) arrive in German.
+const tb = (s) => {
+  if (LANG === "de" || typeof s !== "string" || !s) return s;
+  if (EN[s] !== undefined) return EN[s];
+  for (const [re, fn] of EN_PATTERNS) {
+    const m = s.match(re);
+    if (m) return typeof fn === "function" ? fn(m, tb) : s.replace(re, fn);
+  }
+  return s;
+};
+const setLang = (h) => {
+  const l = String(h?.locale?.language || h?.language || "en");
+  const lang = l.toLowerCase().startsWith("de") ? "de" : "en";
+  const changed = lang !== LANG;
+  LANG = lang; LOCALE = l;
+  return changed;
+};
+const mapValues = (o, fn) => (o ? Object.fromEntries(Object.entries(o).map(([k, v]) => [k, fn(v)])) : o);
+// Translate the German labels inside WebSocket results in place (device types, catalog, reasons).
+const localize = (o) => {
+  if (LANG === "de" || !o || typeof o !== "object") return o;
+  if (Array.isArray(o)) { o.forEach(localize); return o; }
+  if (o.channel_mode !== undefined && Array.isArray(o.groups)) {
+    o.name = tb(o.name); o.description = tb(o.description);
+    o.groups.forEach((g) => { g.label = tb(g.label); });
+    o.row_notes = mapValues(o.row_notes, tb); o.function_labels = mapValues(o.function_labels, tb);
+    return o;
+  }
+  if (o.key_labels) o.key_labels = mapValues(o.key_labels, tb);
+  if (o.key_functions) o.key_functions = mapValues(o.key_functions, tb);
+  if (o.sender_types) o.sender_types = mapValues(o.sender_types, (v) => ({ ...v, label: tb(v.label), examples: tb(v.examples) }));
+  if (typeof o.default_label === "string") {
+    if (o.label === o.default_label) o.label = tb(o.label);
+    o.default_label = tb(o.default_label);
+  }
+  if (typeof o.reason === "string") o.reason = tb(o.reason);
+  for (const v of Object.values(o)) if (v && typeof v === "object") localize(v);
+  return o;
+};
 
 const STYLE = `
 :host{display:block;height:100%;background:var(--primary-background-color);color:var(--primary-text-color);font-family:var(--paper-font-body1_-_font-family, Roboto, sans-serif);}
@@ -140,9 +189,11 @@ class EltakoPctPanel extends HTMLElement {
 
   set hass(h) {
     const first = !this._hass;
+    const changed = setLang(h);
     this._hass = h;
     if (this._menu) { this._menu.hass = h; }
     if (first) this._init();
+    else if (changed) this.render();
   }
   set narrow(n) { this._narrow = n; if (this._menu) this._menu.narrow = n; }
   set panel(_p) {}
@@ -169,7 +220,7 @@ class EltakoPctPanel extends HTMLElement {
     if (!this._hass) return;
     this._unsub = this._hass.connection.subscribeEvents((ev) => {
       const d = ev.data;
-      if (d.state === "start") this.s.progress = { progress: 0, message: "Starte…", op: d.operation };
+      if (d.state === "start") this.s.progress = { progress: 0, message: t("Starte…"), op: d.operation };
       else if (d.state === "done") this.s.progress = null;
       else if (d.state === "telegram") {
         if (this.s.dialog?.listen) {
@@ -183,15 +234,15 @@ class EltakoPctPanel extends HTMLElement {
           clearTimeout(this._flashT); this._flashT = setTimeout(() => this._renderSoon(), 8200);
         }
       } else if (d.progress !== undefined || d.message) {
-        this.s.progress = { ...(this.s.progress || {}), progress: d.progress ?? this.s.progress?.progress, message: d.message || this.s.progress?.message };
+        this.s.progress = { ...(this.s.progress || {}), progress: d.progress ?? this.s.progress?.progress, message: tb(d.message) || this.s.progress?.message };
       }
       this._renderSoon();
     }, "eltako_bus_config_progress");
   }
 
   _renderSoon() { if (this._raf) return; this._raf = requestAnimationFrame(() => { this._raf = null; this.render(); }); }
-  _ws(cmd, data = {}) { return this._hass.callWS({ type: `${D}/${cmd}`, ...data }); }
-  _msg(e) { return e?.message || e?.error?.message || String(e); }
+  _ws(cmd, data = {}) { return this._hass.callWS({ type: `${D}/${cmd}`, ...data }).then(localize); }
+  _msg(e) { return tb(e?.message || e?.error?.message || String(e)); }
   _toast(text, kind = "ok") { this.s.toast = { text, kind }; clearTimeout(this._tt); this._tt = setTimeout(() => { this.s.toast = null; this.render(); }, 6000); }
 
   async _run(fn, okText) {
@@ -212,7 +263,7 @@ class EltakoPctPanel extends HTMLElement {
     if (!this.reachable) return false;
     return !st.connected_site || !st.active_site || st.connected_site === st.active_site;
   }
-  siteLabel(x) { return x ? (x.name || (x.id === "OHNE-FAM14" ? "Bus ohne FAM14" : `FAM14 ${x.base_id || x.id}`)) : ""; }
+  siteLabel(x) { return x ? (x.name || (x.id === "OHNE-FAM14" ? t("Bus ohne FAM14") : `FAM14 ${x.base_id || x.id}`)) : ""; }
   tableKnown(d) { return d.type.groups.every((g) => { for (let r = g.start; r < g.end; r++) if (d.memory[r] === null || d.memory[r] === undefined) return false; return true; }); }
   _applySites(r, loadPending = false) {
     if (!r) return;
@@ -236,7 +287,7 @@ class EltakoPctPanel extends HTMLElement {
     const s = this.s; if (!s.site?.id) return;
     const r = await this._ws("sites/pending", { site: s.site.id, pending: s.pending });
     this._applySites(r);
-    if (toast) this._toast("Änderungen vorgemerkt – sie werden geschrieben, sobald diese Anlage verbunden ist");
+    if (toast) this._toast(t("Änderungen vorgemerkt – sie werden geschrieben, sobald diese Anlage verbunden ist"));
     this.render();
   }
   get kf() { return this.s.info?.key_functions || {}; }
@@ -258,14 +309,14 @@ class EltakoPctPanel extends HTMLElement {
     const act = root.activeElement; const keep = act && act.tagName === "INPUT" && act.dataset.a
       ? { a: act.dataset.a, v: act.dataset.v, val: act.value, pos: act.selectionStart } : null;
     root.innerHTML = `<style>${STYLE}</style>
-      <div class="toolbar"><span id="menu"></span><h1>Bus-Konfigurator für Eltako</h1>
-        ${s.sites.length ? `<select class="sitesel" data-a="site-sel" title="Anlage (FAM14) wählen">${s.sites.map((x) => `<option value="${esc(x.id)}" ${x.active ? "selected" : ""}>${esc(this.siteLabel(x))}${x.connected ? " ●" : ""}</option>`).join("")}</select>` : ""}
-        ${s.bridge.active ? `<span class="bridgebadge" title="${esc(s.bridge.label || "")}">Laptop verbunden</span>` : ""}
-        <div class="tabs"><button data-a="view" data-v="sites" class="${s.view === "sites" ? "on" : ""}">Anlagen</button>
-        <button data-a="view" data-v="devices" class="${s.view === "devices" ? "on" : ""}">Geräte</button>
-        <button data-a="view" data-v="learn" class="${s.view === "learn" ? "on" : ""}">Einlernen</button>
-        <button data-a="view" data-v="backups" class="${s.view === "backups" ? "on" : ""}">Sicherungen</button>
-        <button data-a="view" data-v="info" class="${s.view === "info" ? "on" : ""}">Verbindung</button></div></div>
+      <div class="toolbar"><span id="menu"></span><h1>${t("Bus-Konfigurator für Eltako")}</h1>
+        ${s.sites.length ? `<select class="sitesel" data-a="site-sel" title="${t("Anlage (FAM14) wählen")}">${s.sites.map((x) => `<option value="${esc(x.id)}" ${x.active ? "selected" : ""}>${esc(this.siteLabel(x))}${x.connected ? " ●" : ""}</option>`).join("")}</select>` : ""}
+        ${s.bridge.active ? `<span class="bridgebadge" title="${esc(s.bridge.label || "")}">${t("Laptop verbunden")}</span>` : ""}
+        <div class="tabs"><button data-a="view" data-v="sites" class="${s.view === "sites" ? "on" : ""}">${t("Anlagen")}</button>
+        <button data-a="view" data-v="devices" class="${s.view === "devices" ? "on" : ""}">${t("Geräte")}</button>
+        <button data-a="view" data-v="learn" class="${s.view === "learn" ? "on" : ""}">${t("Einlernen")}</button>
+        <button data-a="view" data-v="backups" class="${s.view === "backups" ? "on" : ""}">${t("Sicherungen")}</button>
+        <button data-a="view" data-v="info" class="${s.view === "info" ? "on" : ""}">${t("Verbindung")}</button></div></div>
       <main>${this._status()}${s.view === "sites" ? this._sitesView() : s.view === "devices" ? this._devicesView() : s.view === "learn" ? this._learnView() : s.view === "backups" ? this._backupsView() : this._infoView()}</main>
       ${s.dialog ? this._dialog() : ""}
       ${s.toast ? `<div class="pendingbar" style="position:fixed;left:50%;transform:translateX(-50%);bottom:16px;border-color:${s.toast.kind === "ok" ? "var(--success-color,#43a047)" : "var(--error-color)"}">${esc(s.toast.text)}</div>` : ""}`;
@@ -282,24 +333,25 @@ class EltakoPctPanel extends HTMLElement {
   _status() {
     const s = this.s; let h = "";
     if (s.monitoring || s.progress?.op === "listen") {
-      return h + `<div class="card" style="border-color:var(--primary-color)"><div class="row"><b>Lauschen aktiv</b><span class="muted grow">${esc(s.progress?.message || "Warte auf Telegramme…")}</span>
-        <button class="b" data-a="monitor-stop">Stoppen</button></div>
-        <div class="note" style="margin-top:6px">Der Bus bleibt frei – Aktoren reagieren dabei ganz normal auf die Taster. Erkannte Sender erscheinen unter „Einlernen“.</div></div>`
+      return h + `<div class="card" style="border-color:var(--primary-color)"><div class="row"><b>${t("Lauschen aktiv")}</b><span class="muted grow">${esc(s.progress?.message || t("Warte auf Telegramme…"))}</span>
+        <button class="b" data-a="monitor-stop">${t("Stoppen")}</button></div>
+        <div class="note" style="margin-top:6px">${t("Der Bus bleibt frei – Aktoren reagieren dabei ganz normal auf die Taster. Erkannte Sender erscheinen unter „Einlernen“.")}</div></div>`
         + (s.error ? `<div class="card" style="border-color:var(--error-color)"><span style="color:var(--error-color)">${esc(s.error)}</span></div>` : "");
     }
     if (s.progress || s.busy) {
       const pct = Math.round((s.progress?.progress || 0) * 100);
-      h += `<div class="card"><div class="row"><b>Bus-Zugriff läuft</b><span class="muted grow">${esc(s.progress?.message || "Bitte warten…")}</span><span class="muted">${pct}%</span></div>
+      h += `<div class="card"><div class="row"><b>${t("Bus-Zugriff läuft")}</b><span class="muted grow">${esc(s.progress?.message || t("Bitte warten…"))}</span><span class="muted">${pct}%</span></div>
         <div class="progress"><div style="width:${pct}%"></div></div>
-        <div class="note" style="margin-top:6px">Während des Zugriffs ist der Bus gesperrt – Aktoren reagieren kurz nicht auf Funktelegramme.</div></div>`;
+        <div class="note" style="margin-top:6px">${t("Während des Zugriffs ist der Bus gesperrt – Aktoren reagieren kurz nicht auf Funktelegramme.")}</div></div>`;
     }
-    if (s.error) h += `<div class="card" style="border-color:var(--error-color)"><div class="row"><span class="grow" style="color:var(--error-color)">${esc(s.error)}</span><button class="b sm" data-a="clear-error">Schließen</button></div></div>`;
+    if (s.error) h += `<div class="card" style="border-color:var(--error-color)"><div class="row"><span class="grow" style="color:var(--error-color)">${esc(s.error)}</span><button class="b sm" data-a="clear-error">${t("Schließen")}</button></div></div>`;
     if (s.view !== "sites" && s.site?.id && !this.canWrite && !s.progress) {
       const st = this.st;
-      const why = !this.reachable ? "Kein Bus erreichbar – Laptop an den FAM14 stecken und unter „Anlagen“ verbinden."
-        : `Am Bus hängt gerade ${st.connected_site === "OHNE-FAM14" ? "ein Bus ohne FAM14" : `der FAM14 ${esc(st.connected_site)}`}.`;
-      h += `<div class="card" style="border-color:var(--warning-color,#ff9800)"><b>${esc(this.siteLabel(s.site))} ist nicht verbunden.</b>
-        <div class="muted" style="margin-top:4px">Du siehst den gespeicherten Stand. Änderungen werden vorgemerkt und beim nächsten Anschluss dieser Anlage geschrieben. ${why}</div></div>`;
+      const why = !this.reachable ? t("Kein Bus erreichbar – Laptop an den FAM14 stecken und unter „Anlagen“ verbinden.")
+        : st.connected_site === "OHNE-FAM14" ? t("Am Bus hängt gerade ein Bus ohne FAM14.")
+        : t("Am Bus hängt gerade der FAM14 {id}.", { id: esc(st.connected_site) });
+      h += `<div class="card" style="border-color:var(--warning-color,#ff9800)"><b>${t("{site} ist nicht verbunden.", { site: esc(this.siteLabel(s.site)) })}</b>
+        <div class="muted" style="margin-top:4px">${t("Du siehst den gespeicherten Stand. Änderungen werden vorgemerkt und beim nächsten Anschluss dieser Anlage geschrieben.")} ${why}</div></div>`;
     }
     return h;
   }
@@ -315,77 +367,77 @@ class EltakoPctPanel extends HTMLElement {
       return `<div class="dev ${d.address === s.sel ? "on" : ""}" data-a="sel" data-v="${d.address}">
         <span class="adr">${adr}</span>
         <div class="grow"><div class="n">${esc(d.type.name)}${dname ? ` <span class="muted" style="font-weight:400">· ${esc(dname)}</span>` : ""}</div><div class="muted">${esc(d.type.description)} · V${esc(d.version)}</div></div>
-        ${pend ? `<span class="badge w">${pend} geändert</span>` : d.source === "pct14" && unread ? `<span class="badge">aus PCT14</span>` : unread ? `<span class="badge">nicht gelesen</span>` : ""}</div>`;
+        ${pend ? `<span class="badge w">${t("{n} geändert", { n: pend })}</span>` : d.source === "pct14" && unread ? `<span class="badge">${t("aus PCT14")}</span>` : unread ? `<span class="badge">${t("nicht gelesen")}</span>` : ""}</div>`;
     }).join("");
     const noBus = !this.reachable;
     const left = `<div class="card" style="padding:12px">
-      <div class="row" style="margin-bottom:8px"><button class="b p" data-a="scan" ${s.busy || noBus ? "disabled" : ""}>Bus scannen</button>
-      <button class="b" data-a="scan-list" ${s.busy || noBus ? "disabled" : ""} title="Nur Geräteliste, ohne Speicher">Nur Liste</button></div>
-      <div class="muted" style="margin-bottom:8px">${st.last_scan ? `Letzter Scan: ${fmtDate(st.last_scan)}` : "Noch kein Scan"}${s.info?.state?.base_id ? ` · Basis-ID ${esc(s.info.state.base_id)}` : ""}</div>
-      ${list || `<div class="empty-state">${noBus ? "Kein Bus erreichbar. Unter „Anlagen“ einen Laptop verbinden oder einen PCT14-Export importieren." : "Starte einen Bus-Scan, um die Geräte der Baureihe 14 einzulesen."}</div>`}</div>`;
-    return `<div class="layout">${left}<div>${this.dev ? this._detail(this.dev) : `<div class="card empty-state">Wähle links ein Gerät aus.</div>`}</div></div>`;
+      <div class="row" style="margin-bottom:8px"><button class="b p" data-a="scan" ${s.busy || noBus ? "disabled" : ""}>${t("Bus scannen")}</button>
+      <button class="b" data-a="scan-list" ${s.busy || noBus ? "disabled" : ""} title="${t("Nur Geräteliste, ohne Speicher")}">${t("Nur Liste")}</button></div>
+      <div class="muted" style="margin-bottom:8px">${st.last_scan ? t("Letzter Scan: {date}", { date: fmtDate(st.last_scan) }) : t("Noch kein Scan")}${s.info?.state?.base_id ? ` · ${t("Basis-ID")} ${esc(s.info.state.base_id)}` : ""}</div>
+      ${list || `<div class="empty-state">${noBus ? t("Kein Bus erreichbar. Unter „Anlagen“ einen Laptop verbinden oder einen PCT14-Export importieren.") : t("Starte einen Bus-Scan, um die Geräte der Baureihe 14 einzulesen.")}</div>`}</div>`;
+    return `<div class="layout">${left}<div>${this.dev ? this._detail(this.dev) : `<div class="card empty-state">${t("Wähle links ein Gerät aus.")}</div>`}</div></div>`;
   }
 
   _detail(d) {
-    const s = this.s; const t = d.type;
+    const s = this.s; const ty = d.type;
     const unread = d.memory.some((r) => r === null);
-    const hasTable = t.groups.length > 0;
+    const hasTable = ty.groups.length > 0;
     const tableOk = hasTable && this.tableKnown(d);
     if (!hasTable && s.sub === "table") s.sub = "raw";
-    const tabs = [hasTable && ["table", "ID-Tabelle"], this.isDali(d) && ["scenes", "Lichtszenen"], ["settings", "Einstellungen"], ["raw", "Rohspeicher"]].filter(Boolean);
+    const tabs = [hasTable && ["table", t("ID-Tabelle")], this.isDali(d) && ["scenes", t("Lichtszenen")], ["settings", t("Einstellungen")], ["raw", t("Rohspeicher")]].filter(Boolean);
     const pctEntries = s.site?.pct_entries?.[String(d.address)] || [];
     let body;
-    const readBtn = this.canWrite ? `<br><br><button class="b p" data-a="read" ${s.busy ? "disabled" : ""}>Speicher auslesen</button>` : "";
+    const readBtn = this.canWrite ? `<br><br><button class="b p" data-a="read" ${s.busy ? "disabled" : ""}>${t("Speicher auslesen")}</button>` : "";
     if (unread && !(s.sub === "table" && tableOk)) body = d.source === "pct14"
-      ? `<div class="empty-state">${s.sub === "table" ? "Die ID-Tabelle dieses Gerätetyps kann aus dem PCT14-Export noch nicht sicher übernommen werden." : "Dieser Teil des Speichers ist nicht im PCT14-Export enthalten."}${readBtn}</div>
-        ${pctEntries.length && s.sub === "table" ? `<table><thead><tr><th>Nr.</th><th>Sender</th><th>Taste</th><th>Funktion</th><th>Kanal</th><th>Wert</th></tr></thead><tbody>${pctEntries.map((e) => `<tr><td>${e.number}</td><td>${esc(this.senderName(e.id))}<div class="note mono">${esc(e.id)}</div></td><td>${esc(this.keyLabel(e.key))}</td><td>${e.function} – ${esc(this.fnLabel(d, e.function))}</td><td>${e.channel}</td><td>${e.value}</td></tr>`).join("")}</tbody></table><div class="note">Einträge laut PCT14-Export (nur Anzeige).</div>` : ""}`
-      : `<div class="empty-state">Der Speicher dieses Geräts wurde noch nicht gelesen.${readBtn}</div>`;
+      ? `<div class="empty-state">${s.sub === "table" ? t("Die ID-Tabelle dieses Gerätetyps kann aus dem PCT14-Export noch nicht sicher übernommen werden.") : t("Dieser Teil des Speichers ist nicht im PCT14-Export enthalten.")}${readBtn}</div>
+        ${pctEntries.length && s.sub === "table" ? `<table><thead><tr><th>${t("Nr.")}</th><th>${t("Sender")}</th><th>${t("Taste")}</th><th>${t("Funktion")}</th><th>${t("Kanal")}</th><th>${t("Wert")}</th></tr></thead><tbody>${pctEntries.map((e) => `<tr><td>${e.number}</td><td>${esc(this.senderName(e.id))}<div class="note mono">${esc(e.id)}</div></td><td>${esc(this.keyLabel(e.key))}</td><td>${e.function} – ${esc(this.fnLabel(d, e.function))}</td><td>${e.channel}</td><td>${e.value}</td></tr>`).join("")}</tbody></table><div class="note">${t("Einträge laut PCT14-Export (nur Anzeige).")}</div>` : ""}`
+      : `<div class="empty-state">${t("Der Speicher dieses Geräts wurde noch nicht gelesen.")}${readBtn}</div>`;
     else if (s.sub === "table") body = this._tableView(d);
     else if (s.sub === "scenes" && this.isDali(d)) body = this._scenesView(d);
-    else if (s.sub === "settings") body = this._rowsView(d, t.settings_rows[0], t.settings_rows[1], "Die Einstellungszeilen sind gerätespezifisch. Bekannte Bedeutungen stehen daneben – alles andere bitte nur mit Vorlage aus einer PCT14-Sicherung ändern.");
-    else body = this._rowsView(d, 0, d.memory_size, "Kompletter Gerätespeicher, 8 Byte je Zeile.");
+    else if (s.sub === "settings") body = this._rowsView(d, ty.settings_rows[0], ty.settings_rows[1], t("Die Einstellungszeilen sind gerätespezifisch. Bekannte Bedeutungen stehen daneben – alles andere bitte nur mit Vorlage aus einer PCT14-Sicherung ändern."));
+    else body = this._rowsView(d, 0, d.memory_size, t("Kompletter Gerätespeicher, 8 Byte je Zeile."));
     const pend = this.pendingFor(d.address); const n = Object.keys(pend).length;
     return `<div class="card">
-      <div class="row"><div class="grow"><div style="font-size:20px">${esc(t.name)} <span class="muted">Adresse ${d.address}${d.size > 1 ? `–${d.address + d.size - 1}` : ""}</span></div>
-      <div class="muted">${esc(t.description)} · Firmware ${esc(d.version)} · Modell ${esc(spaced(d.model))} · ${d.memory_size} Zeilen${d.read_at ? ` · gelesen ${fmtDate(d.read_at)}` : ""}</div></div>
-      ${!d.is_fam && this.canWrite ? `<button class="b" data-a="identify" ${s.busy ? "disabled" : ""}>Blinken</button>` : ""}
-      ${this.canWrite ? `<button class="b" data-a="read" ${s.busy ? "disabled" : ""}>Neu auslesen</button>` : ""}</div>
-      ${t.key === "UNKNOWN" ? `<div class="note" style="margin-top:8px">Dieser Gerätetyp ist noch nicht im Katalog – nur der Rohspeicher ist verfügbar.</div>` : ""}
+      <div class="row"><div class="grow"><div style="font-size:20px">${esc(ty.name)} <span class="muted">${t("Adresse")} ${d.address}${d.size > 1 ? `–${d.address + d.size - 1}` : ""}</span></div>
+      <div class="muted">${esc(ty.description)} · ${t("Firmware")} ${esc(d.version)} · ${t("Modell")} ${esc(spaced(d.model))} · ${t("{n} Zeilen", { n: d.memory_size })}${d.read_at ? ` · ${t("gelesen {date}", { date: fmtDate(d.read_at) })}` : ""}</div></div>
+      ${!d.is_fam && this.canWrite ? `<button class="b" data-a="identify" ${s.busy ? "disabled" : ""}>${t("Blinken")}</button>` : ""}
+      ${this.canWrite ? `<button class="b" data-a="read" ${s.busy ? "disabled" : ""}>${t("Neu auslesen")}</button>` : ""}</div>
+      ${ty.key === "UNKNOWN" ? `<div class="note" style="margin-top:8px">${t("Dieser Gerätetyp ist noch nicht im Katalog – nur der Rohspeicher ist verfügbar.")}</div>` : ""}
       <div class="subtabs">${tabs.map(([k, l]) => `<button data-a="sub" data-v="${k}" class="${s.sub === k ? "on" : ""}">${l}</button>`).join("")}</div>
       ${body}
-      ${n ? `<div class="pendingbar"><b>${n} ungespeicherte Änderung${n > 1 ? "en" : ""}</b><span class="grow"></span>
-        <button class="b" data-a="discard">Verwerfen</button>${this.canWrite ? `<button class="b p" data-a="confirm-write" ${s.busy ? "disabled" : ""}>Auf Gerät schreiben</button>` : `<button class="b p" data-a="plan-save">Vormerken</button>`}</div>` : ""}
+      ${n ? `<div class="pendingbar"><b>${n > 1 ? tr("{n} ungespeicherte Änderungen", { n }) : tr("1 ungespeicherte Änderung")}</b><span class="grow"></span>
+        <button class="b" data-a="discard">${t("Verwerfen")}</button>${this.canWrite ? `<button class="b p" data-a="confirm-write" ${s.busy ? "disabled" : ""}>${t("Auf Gerät schreiben")}</button>` : `<button class="b p" data-a="plan-save">${t("Vormerken")}</button>`}</div>` : ""}
     </div>`;
   }
 
   _senderHint(id) {
     const base = this.s.info?.state?.base_id;
     const v = parseInt(id.replace(/-/g, ""), 16);
-    if (id.startsWith("00-00-00-")) return `Bus-Gerät ${parseInt(id.slice(9), 16)}`;
-    if (id.startsWith("00-00-B0-")) return "Bus-Sender (z. B. FGW14-USB / Home Assistant)";
+    if (id.startsWith("00-00-00-")) return t("Bus-Gerät {n}", { n: parseInt(id.slice(9), 16) });
+    if (id.startsWith("00-00-B0-")) return t("Bus-Sender (z. B. FGW14-USB / Home Assistant)");
     if (base) {
       const b = parseInt(base.replace(/-/g, ""), 16);
-      if (v >= b && v < b + 128) return `FAM14-Basis-ID + ${v - b}`;
+      if (v >= b && v < b + 128) return t("FAM14-Basis-ID + {n}", { n: v - b });
     }
     if (v >= 0xff800000) {
       const gb = (v - (v % 128)) >>> 0;
-      return `Gateway-Sender: Basis ${gb.toString(16).toUpperCase().match(/../g).join("-")} + ${v % 128}`;
+      return t("Gateway-Sender: Basis {base} + {n}", { base: gb.toString(16).toUpperCase().match(/../g).join("-"), n: v % 128 });
     }
     return "";
   }
 
   _channels(d, ch) {
     const m = d.type.channel_mode;
-    if (m === "value") return `Geschw. ${ch}`;
-    if (m === "dali_group") return ch >= 16 ? "Alle Gruppen (Broadcast)" : (this.chUserName(d, ch) || `DALI-Gruppe ${ch}`);
-    if (d.size <= 1) return ch ? (this.chUserName(d, 0) || "Kanal 1") : "–";
-    const on = []; for (let i = 0; i < 8; i++) if (ch & (1 << i)) on.push(this.chUserName(d, i) || `Kanal ${i + 1}`);
-    return on.length ? on.join(", ") : "keiner";
+    if (m === "value") return t("Geschw. {n}", { n: ch });
+    if (m === "dali_group") return ch >= 16 ? t("Alle Gruppen (Broadcast)") : (this.chUserName(d, ch) || t("DALI-Gruppe {n}", { n: ch }));
+    if (d.size <= 1) return ch ? (this.chUserName(d, 0) || t("Kanal {n}", { n: 1 })) : "–";
+    const on = []; for (let i = 0; i < 8; i++) if (ch & (1 << i)) on.push(this.chUserName(d, i) || t("Kanal {n}", { n: i + 1 }));
+    return on.length ? on.join(", ") : t("keiner");
   }
 
   _tableView(d) {
     const s = this.s; const pend = this.pendingFor(d.address);
-    let h = `<div class="row" style="justify-content:flex-end"><label class="muted"><input type="checkbox" data-a="show-empty" ${s.showEmpty ? "checked" : ""}> Leere Zeilen anzeigen</label></div>`;
+    let h = `<div class="row" style="justify-content:flex-end"><label class="muted"><input type="checkbox" data-a="show-empty" ${s.showEmpty ? "checked" : ""}> ${t("Leere Zeilen anzeigen")}</label></div>`;
     for (const g of d.type.groups) {
       const rows = [];
       for (let r = g.start; r < g.end; r++) {
@@ -394,21 +446,21 @@ class EltakoPctPanel extends HTMLElement {
         const b = hexToBytes(hex);
         const id = idStr(b);
         const fn = b[5]; const fnName = this.fnLabel(d, fn);
-        const keyL = this.s.info?.key_labels?.[b[4]] || `Taste ${b[4]}`;
+        const keyL = this.s.info?.key_labels?.[b[4]] || t("Taste {n}", { n: b[4] });
         rows.push(`<tr class="${pend[r] !== undefined ? "pending" : ""} ${empty ? "empty" : ""}">
           <td class="mono">${r}</td>
-          <td class="mono">${empty ? "leer" : `${id}<div class="note">${esc(this._senderHint(id))}</div>`}</td>
+          <td class="mono">${empty ? t("leer") : `${id}<div class="note">${esc(this._senderHint(id))}</div>`}</td>
           <td style="white-space:nowrap">${empty ? "" : esc(keyL)}</td>
           <td>${empty ? "" : `${esc(fnName)} <span class="note">(${fn})</span>`}</td>
           <td style="white-space:nowrap">${empty ? "" : esc(this._channels(d, b[6]))}</td>
           <td class="mono">${empty ? "" : b[7]}</td>
-          <td style="white-space:nowrap;text-align:right"><button class="b sm" data-a="edit" data-v="${r}">${empty ? "Belegen" : "Bearbeiten"}</button>
-          ${!empty ? `<button class="b sm d" data-a="clear-row" data-v="${r}" title="Eintrag löschen">✕</button>` : ""}</td></tr>`);
+          <td style="white-space:nowrap;text-align:right"><button class="b sm" data-a="edit" data-v="${r}">${empty ? t("Belegen") : t("Bearbeiten")}</button>
+          ${!empty ? `<button class="b sm d" data-a="clear-row" data-v="${r}" title="${t("Eintrag löschen")}">✕</button>` : ""}</td></tr>`);
       }
       const used = Array.from({ length: g.end - g.start }, (_, i) => this.rowValue(d, g.start + i)).filter((x) => !isEmptyRow(x)).length;
-      h += `<div class="group"><div class="row"><h3 class="grow">${esc(g.label)}</h3><span class="muted">${used}/${g.end - g.start} belegt · Zeilen ${g.start}–${g.end - 1}</span>
-        <button class="b sm" data-a="add" data-v="${g.number}">+ Eintrag</button></div>
-        ${rows.length ? `<table><thead><tr><th>Zeile</th><th>Sender-ID</th><th>Taste</th><th>Funktion</th><th>Kanäle</th><th>Wert</th><th></th></tr></thead><tbody>${rows.join("")}</tbody></table>` : `<div class="muted" style="padding:6px 0">Keine Einträge.</div>`}</div>`;
+      h += `<div class="group"><div class="row"><h3 class="grow">${esc(g.label)}</h3><span class="muted">${t("{used}/{total} belegt · Zeilen {from}–{to}", { used, total: g.end - g.start, from: g.start, to: g.end - 1 })}</span>
+        <button class="b sm" data-a="add" data-v="${g.number}">${t("+ Eintrag")}</button></div>
+        ${rows.length ? `<table><thead><tr><th>${t("Zeile")}</th><th>${t("Sender-ID")}</th><th>${t("Taste")}</th><th>${t("Funktion")}</th><th>${t("Kanäle")}</th><th>${t("Wert")}</th><th></th></tr></thead><tbody>${rows.join("")}</tbody></table>` : `<div class="muted" style="padding:6px 0">${t("Keine Einträge.")}</div>`}</div>`;
     }
     return h;
   }
@@ -426,17 +478,17 @@ class EltakoPctPanel extends HTMLElement {
       }).join("");
       return `<tr><td class="mono">${g}</td><td>${esc(this.chUserName(d, g) || "")}</td>${cells}</tr>`;
     }).join("");
-    return `<div class="note" style="margin-bottom:8px">Dimmwert je DALI-Gruppe in Prozent (0–100) für die vier Lichtszenen. Leer bzw. „–“ = Gruppe bleibt bei dieser Szene unverändert (Maske). Szenen werden über Szenentaster (Funktion 6/7) oder Controller abgerufen. Speicherlayout laut Referenzbibliothek, an echter Hardware noch nicht geprüft.</div>
-      <table class="scn"><thead><tr><th>Gruppe</th><th>Name</th><th>Szene 1</th><th>Szene 2</th><th>Szene 3</th><th>Szene 4</th></tr></thead><tbody>${rows}</tbody></table>`;
+    return `<div class="note" style="margin-bottom:8px">${t("Dimmwert je DALI-Gruppe in Prozent (0–100) für die vier Lichtszenen. Leer bzw. „–“ = Gruppe bleibt bei dieser Szene unverändert (Maske). Szenen werden über Szenentaster (Funktion 6/7) oder Controller abgerufen. Speicherlayout laut Referenzbibliothek, an echter Hardware noch nicht geprüft.")}</div>
+      <table class="scn"><thead><tr><th>${t("Gruppe")}</th><th>${t("Name")}</th>${[1, 2, 3, 4].map((n) => `<th>${t("Szene {n}", { n })}</th>`).join("")}</tr></thead><tbody>${rows}</tbody></table>`;
   }
 
   _rowsView(d, from, to, hint) {
     const pend = this.pendingFor(d.address); const notes = d.type.row_notes || {};
     const groupStart = Object.fromEntries(d.type.groups.map((g) => [g.start, g.label]));
-    let h = `<div class="note" style="margin-bottom:8px">${esc(hint)} Änderungen werden erst mit „Auf Gerät schreiben“ übertragen.</div><table><thead><tr><th style="width:50px">Zeile</th><th style="width:210px">Inhalt (hex)</th><th>Bedeutung</th></tr></thead><tbody>`;
+    let h = `<div class="note" style="margin-bottom:8px">${esc(hint)} ${t("Änderungen werden erst mit „Auf Gerät schreiben“ übertragen.")}</div><table><thead><tr><th style="width:50px">${t("Zeile")}</th><th style="width:210px">${t("Inhalt (hex)")}</th><th>${t("Bedeutung")}</th></tr></thead><tbody>`;
     for (let r = from; r < to; r++) {
       const v = this.rowValue(d, r);
-      const note = notes[r] || (groupStart[r] ? `Beginn: ${groupStart[r]}` : "");
+      const note = notes[r] || (groupStart[r] ? t("Beginn: {label}", { label: groupStart[r] }) : "");
       h += `<tr class="${pend[r] !== undefined ? "pending" : ""}"><td class="mono">${r}</td>
         <td><input class="hex ${pend[r] !== undefined ? "chg" : ""}" data-a="hex" data-v="${r}" value="${esc(spaced(v))}" spellcheck="false"></td>
         <td class="note">${esc(note)}</td></tr>`;
@@ -446,28 +498,29 @@ class EltakoPctPanel extends HTMLElement {
 
   // ------------------------------------------------------------ Lernmodus
   kindLabel(k) {
-    return { rocker: "Wandtaster", window_handle: "Fenstergriff", contact: "Kontakt (1BS)", sensor: "Sensor (4BS)",
-      bus_sender: "Bus-Sender / Home Assistant", bus_device: "Bus-Aktor (Rückmeldung)", unknown: "nur im Gerätespeicher", rps: "Funktaster (RPS)" }[k] || k;
+    const l = { rocker: "Wandtaster", window_handle: "Fenstergriff", contact: "Kontakt (1BS)", sensor: "Sensor (4BS)",
+      bus_sender: "Bus-Sender / Home Assistant", bus_device: "Bus-Aktor (Rückmeldung)", unknown: "nur im Gerätespeicher", rps: "Funktaster (RPS)" }[k];
+    return l ? t(l) : k;
   }
   sender(sid) { return this.s.senders.find((x) => x.id === sid); }
   // Telegrams that are not from a radio switch: status feedback of bus actuators.
   // The FAM14 transmits actuator feedback with its base ID + bus address; IDs 00-00-xx-xx are bus-internal.
   feedbackInfo(x) {
-    if (x.kind === "bus_device") return `Rückmeldung Bus-Aktor ${parseInt(x.id.slice(9), 16)}`;
+    if (x.kind === "bus_device") return t("Rückmeldung Bus-Aktor {n}", { n: parseInt(x.id.slice(9), 16) });
     const base = this.s.info?.state?.base_id;
     if (base) {
       const b = parseInt(base.replace(/-/g, ""), 16), v = parseInt(x.id.replace(/-/g, ""), 16);
-      if (v > b && v < b + 128) return `Rückmeldung über FAM14 (Bus-Adresse ${v - b})`;
+      if (v > b && v < b + 128) return t("Rückmeldung über FAM14 (Bus-Adresse {n})", { n: v - b });
     }
-    if (x.id.startsWith("00-00-") && !x.id.startsWith("00-00-B0-")) return "Bus-interner Sender";
+    if (x.id.startsWith("00-00-") && !x.id.startsWith("00-00-B0-")) return t("Bus-interner Sender");
     return null;
   }
   senderName(sid) { const x = this.sender(sid); return x?.name || sid; }
-  devLabel(d) { return `${d.type.name} Adr. ${d.address}${d.size > 1 ? `–${d.address + d.size - 1}` : ""}`; }
+  devLabel(d) { return `${d.type.name} ${t("Adr.")} ${d.address}${d.size > 1 ? `–${d.address + d.size - 1}` : ""}`; }
   isDali(d) { return d?.type?.channel_mode === "dali_group"; }
   chDefault(d, bit) {
-    if (this.isDali(d)) return bit >= 16 ? "Alle Gruppen (Broadcast)" : `DALI-Gruppe ${bit} (Adr. ${d.address + bit})`;
-    return d.type.channel_mode === "bitmask" && d.size > 1 ? `Kanal ${bit + 1} (Adr. ${d.address + bit})` : `${d.type.name} (Adr. ${d.address})`;
+    if (this.isDali(d)) return bit >= 16 ? t("Alle Gruppen (Broadcast)") : t("DALI-Gruppe {n} (Adr. {a})", { n: bit, a: d.address + bit });
+    return d.type.channel_mode === "bitmask" && d.size > 1 ? t("Kanal {n} (Adr. {a})", { n: bit + 1, a: d.address + bit }) : `${d.type.name} (${t("Adr.")} ${d.address})`;
   }
   chAddr(d, bit) {
     if (this.isDali(d)) return bit >= 0 && bit < 16 ? d.address + bit : null;
@@ -480,15 +533,15 @@ class EltakoPctPanel extends HTMLElement {
     if (d.type.channel_mode === "bitmask" && d.size > 1) return [...Array(Math.min(8, d.size)).keys()].filter((i) => e.ch & (1 << i));
     return [-1];
   }
-  targetNames(d, e) { return this.chansOf(d, e).map((b) => this.chUserName(d, b) || `${d.type.name} Adr. ${d.address}${b >= 0 ? (this.isDali(d) ? (b >= 16 ? " alle Gruppen" : ` Gr. ${b}`) : ` K${b + 1}`) : ""}`); }
+  targetNames(d, e) { return this.chansOf(d, e).map((b) => this.chUserName(d, b) || `${d.type.name} ${t("Adr.")} ${d.address}${b >= 0 ? (this.isDali(d) ? (b >= 16 ? ` ${t("alle Gruppen")}` : ` ${t("Gr.")} ${b}`) : ` K${b + 1}`) : ""}`); }
   fnShort(d, k) { return this.fnLabel(d, k).replace(/ \(.*\)$/, ""); }
   chName(d, bit) { return this.chUserName(d, bit) || this.chDefault(d, bit); }
-  fnLabel(d, k) { return d?.type?.function_labels?.[k] ?? this.kf[k] ?? `Funktion ${k}`; }
-  keyShort(k) { return { 5: "links", 6: "rechts", 1: "LO", 2: "LU", 3: "RO", 4: "RU" }[k] || ""; }
-  keyLabel(k) { return { 5: "Wippe links", 6: "Wippe rechts", 1: "Taste links oben", 2: "Taste links unten", 3: "Taste rechts oben", 4: "Taste rechts unten" }[k] || "Sender"; }
+  fnLabel(d, k) { return d?.type?.function_labels?.[k] ?? this.kf[k] ?? t("Funktion {n}", { n: k }); }
+  keyShort(k) { const l = { 5: "links", 6: "rechts", 1: "LO", 2: "LU", 3: "RO", 4: "RU" }[k]; return l ? t(l) : ""; }
+  keyLabel(k) { return t({ 5: "Wippe links", 6: "Wippe rechts", 1: "Taste links oben", 2: "Taste links unten", 3: "Taste rechts oben", 4: "Taste rechts unten" }[k] || "Sender"); }
   typeInfo(t) { return this.s.info?.sender_types?.[t]; }
   typeLabel(x) { return this.typeInfo(x.type)?.label; }
-  sourceLabel(src) { return { eep: "aus Lerntelegramm", memory: "aus Gerätespeicher", pattern: "aus Telegramm erkannt", manual: "von dir gewählt" }[src] || ""; }
+  sourceLabel(src) { const l = { eep: "aus Lerntelegramm", memory: "aus Gerätespeicher", pattern: "aus Telegramm erkannt", manual: "von dir gewählt" }[src]; return l ? t(l) : ""; }
   fnGroupFor(d, fn) {
     const nr = d.type.group_by_function?.[fn];
     const groups = d.type.groups;
@@ -535,7 +588,7 @@ class EltakoPctPanel extends HTMLElement {
 
   _assign(addr, bit, sid, key) {
     const d = this.s.devices.find((x) => x.address === addr); if (!d) return;
-    if (!this.tableKnown(d)) { this.s.error = `${this.devLabel(d)}: ID-Tabelle unbekannt – Speicher zuerst auslesen.`; this.render(); return; }
+    if (!this.tableKnown(d)) { this.s.error = t("{dev}: ID-Tabelle unbekannt – Speicher zuerst auslesen.", { dev: this.devLabel(d) }); this.render(); return; }
     const snd = this.sender(sid);
     const useBit = d.type.channel_mode === "bitmask" && d.size > 1 && bit >= 0;
     // same sender + key already present? -> just add the channel to that row (like PCT14)
@@ -548,7 +601,7 @@ class EltakoPctPanel extends HTMLElement {
     const fn = this.suggestFn(d, snd, key);
     const g = this.fnGroupFor(d, fn);
     const row = this.freeRow(d, g);
-    if (row === null) { this.s.error = `${g.label} von ${this.devLabel(d)} ist voll.`; this.render(); return; }
+    if (row === null) { this.s.error = t("{group} von {dev} ist voll.", { group: g.label, dev: this.devLabel(d) }); this.render(); return; }
     const ch = useBit ? 1 << bit : this.isDali(d) ? (bit >= 0 && bit <= 16 ? bit : 16) : 1;
     this._openEdit(row, addr, { id: sid, key, fn, ch, val: 0 }, true);
   }
@@ -577,22 +630,22 @@ class EltakoPctPanel extends HTMLElement {
   }
 
   _controlsGrid(x, used, isRocker, mode) {
-    const chip = (k) => `<span class="chip" draggable="true" data-drag="${esc(x.id)}|${k}" title="${esc(this.keyLabel(k))} – auf einen Kanal ziehen">⠿ ${k ? (k >= 5 ? this.keyLabel(k) : this.keyLabel(k).replace("Taste ", "")) : "Sender"}</span>`;
+    const chip = (k) => `<span class="chip" draggable="true" data-drag="${esc(x.id)}|${k}" title="${esc(this.keyLabel(k))} – ${t("auf einen Kanal ziehen")}">⠿ ${k ? (k >= 5 ? this.keyLabel(k) : this.keyLabel(k).replace(t("Taste "), "")) : t("Sender")}</span>`;
     const lines = (list, withKey) => list.map(({ d, e }) => `<div class="as">→ <b>${esc(this.targetNames(d, e).join(" + "))}</b> · ${esc(this.fnShort(d, e.fn))}${withKey && this.keyShort(e.key) ? ` (${esc(this.keyShort(e.key))})` : ""}</div>`).join("");
     const pick = (keys) => used.filter(({ e }) => keys.includes(e.key));
-    if (!isRocker) return `<div class="ctlgrid one"><div class="ctl">${chip(0)}${lines(used, true) || `<div class="as">noch nicht zugeordnet</div>`}</div></div>`;
+    if (!isRocker) return `<div class="ctlgrid one"><div class="ctl">${chip(0)}${lines(used, true) || `<div class="as">${t("noch nicht zugeordnet")}</div>`}</div></div>`;
     const shown = new Set();
     const cols = [[5, 1, 2], [6, 3, 4]].map(([rk, top, bot]) => {
       if (mode === "buttons") {
         const whole = pick([rk]); whole.forEach((u) => shown.add(u));
         const cell = (k) => { const l = pick([k]); l.forEach((u) => shown.add(u)); return `<div style="margin-top:4px">${chip(k)}${lines(l) || `<div class="as">–</div>`}</div>`; };
-        return `<div class="ctl">${whole.length ? `<div class="whole">ganze ${esc(this.keyLabel(rk))}:${lines(whole)}</div>` : ""}${cell(top)}${cell(bot)}</div>`;
+        return `<div class="ctl">${whole.length ? `<div class="whole">${t("ganze {key}:", { key: esc(this.keyLabel(rk)) })}${lines(whole)}</div>` : ""}${cell(top)}${cell(bot)}</div>`;
       }
       const l = pick([rk, top, bot]); l.forEach((u) => shown.add(u));
-      return `<div class="ctl">${chip(rk)}${lines(l, true) || `<div class="as">noch nicht zugeordnet</div>`}</div>`;
+      return `<div class="ctl">${chip(rk)}${lines(l, true) || `<div class="as">${t("noch nicht zugeordnet")}</div>`}</div>`;
     });
     const rest = used.filter((u) => !shown.has(u));
-    return `<div class="ctlgrid">${cols.join("")}</div>${rest.length ? `<div class="ctl" style="margin-top:6px"><div class="as">Weitere Einträge:</div>${lines(rest, true)}</div>` : ""}`;
+    return `<div class="ctlgrid">${cols.join("")}</div>${rest.length ? `<div class="ctl" style="margin-top:6px"><div class="as">${t("Weitere Einträge:")}</div>${lines(rest, true)}</div>` : ""}`;
   }
 
   _learnView() {
@@ -612,17 +665,17 @@ class EltakoPctPanel extends HTMLElement {
         keys = [...new Set([...rockers.flatMap((k) => (k === 5 ? [1, 2] : [3, 4])), ...(x.buttons || [])])].sort();
       } else keys = x.keys?.length ? x.keys : [5, 6];
       const typeSel = `<select data-a="sender-type" data-v="${esc(x.id)}" style="font:inherit;font-size:12px;padding:2px 4px;border-radius:6px;border:1px solid var(--divider-color);background:var(--card-background-color);color:var(--primary-text-color);max-width:100%">
-        <option value="">Typ: ${esc(this.typeLabel(x) || "unbekannt")}${x.type_source ? ` (${esc(this.sourceLabel(x.type_source))})` : ""}</option>
+        <option value="">${t("Typ:")} ${esc(this.typeLabel(x) || t("unbekannt"))}${x.type_source ? ` (${esc(this.sourceLabel(x.type_source))})` : ""}</option>
         ${Object.entries(s.info?.sender_types || {}).filter(([k]) => k !== "unknown").map(([k, v]) => `<option value="${k}">→ ${esc(v.label)}${v.examples ? ` (${esc(v.examples)})` : ""}</option>`).join("")}
-        ${x.type_source === "manual" ? `<option value="__auto">↺ wieder automatisch erkennen</option>` : ""}</select>`;
-      const lp = x.last_press && hot ? ` · gerade: Wippe ${this.keyShort(x.last_press.key)} ${x.last_press.direction}` : "";
+        ${x.type_source === "manual" ? `<option value="__auto">↺ ${t("wieder automatisch erkennen")}</option>` : ""}</select>`;
+      const lp = x.last_press && hot ? ` · ${t("gerade: Wippe {side} {dir}", { side: this.keyShort(x.last_press.key), dir: t(x.last_press.direction) })}` : "";
       return `<div class="scard ${hot ? "hot" : ""}">
-        <div class="row" style="flex-wrap:nowrap"><input class="name" data-a="sender-name" data-v="${esc(x.id)}" value="${esc(x.name || "")}" placeholder="Namen vergeben…">
-          <button class="b sm d" data-a="sender-del" data-v="${esc(x.id)}" title="Aus der Liste entfernen">✕</button></div>
-        <div class="muted"><span class="mono">${esc(x.id)}</span> · ${esc(this.feedbackInfo(x) || this.typeLabel(x) || this.kindLabel(x.kind))}${x.eep ? ` · ${esc(x.eep)}` : ""}${(x.presses ?? x.count) ? ` · ${x.presses ?? x.count}× ${x.kind === "rocker" ? "gedrückt" : "empfangen"}` : x.from_memory ? " · noch nicht gehört" : ""}${lp}</div>
+        <div class="row" style="flex-wrap:nowrap"><input class="name" data-a="sender-name" data-v="${esc(x.id)}" value="${esc(x.name || "")}" placeholder="${t("Namen vergeben…")}">
+          <button class="b sm d" data-a="sender-del" data-v="${esc(x.id)}" title="${t("Aus der Liste entfernen")}">✕</button></div>
+        <div class="muted"><span class="mono">${esc(x.id)}</span> · ${esc(this.feedbackInfo(x) || this.typeLabel(x) || this.kindLabel(x.kind))}${x.eep ? ` · ${esc(x.eep)}` : ""}${(x.presses ?? x.count) ? ` · ${x.presses ?? x.count}× ${x.kind === "rocker" ? t("gedrückt") : t("empfangen")}` : x.from_memory ? ` · ${t("noch nicht gehört")}` : ""}${lp}</div>
         <div style="margin-top:4px">${typeSel}</div>
         ${this._controlsGrid(x, used, isRocker, mode)}
-        ${isRocker ? `<div style="margin-top:4px"><button class="b sm" data-a="card-mode" data-v="${esc(x.id)}">${mode === "buttons" ? "als Wippen anzeigen" : "als Einzeltasten anzeigen"}</button></div>` : ""}
+        ${isRocker ? `<div style="margin-top:4px"><button class="b sm" data-a="card-mode" data-v="${esc(x.id)}">${mode === "buttons" ? t("als Wippen anzeigen") : t("als Einzeltasten anzeigen")}</button></div>` : ""}
       </div>`;
     }).join("");
     const devs = s.devices.filter((d) => !d.is_fam && d.type.groups.length);
@@ -642,140 +695,140 @@ class EltakoPctPanel extends HTMLElement {
         const mine = entries.filter((e) => this.chansOf(d, e).includes(bit));
         const addr = this.chAddr(d, bit); const uname = this.chUserName(d, bit);
         const sugg = !uname && mine.map((e) => this.sender(e.id)).find((x) => x?.type === "controller" && x.name)?.name;
-        return `<div class="tile" data-drop="${d.address}|${bit}"><div class="t">${addr === null ? `<div style="font-weight:500;font-size:13px;padding:2px 4px">${esc(this.chDefault(d, bit))}</div>` : `<input class="name" style="font-weight:500;font-size:13px;width:100%;box-sizing:border-box;border:1px solid transparent;border-radius:6px;padding:2px 4px;background:transparent;color:var(--primary-text-color)" data-a="channel-name" data-v="${addr}" value="${esc(uname)}" placeholder="${esc(this.chDefault(d, bit))} – Namen vergeben…" title="Kanal benennen">`}
-          ${uname ? `<div class="note" style="padding-left:4px">${esc(this.chDefault(d, bit))}</div>` : sugg ? `<button class="b sm" style="margin:2px 0 0 4px" data-a="channel-sugg" data-v="${addr}|${esc(sugg)}">Name übernehmen: ${esc(sugg)}</button>` : ""}</div>
-          ${mine.map((e) => `<div class="entry ${e.pending ? "pending" : ""} ${e.removed ? "removed" : ""}" title="Zeile ${e.row}: Funktion ${e.fn} – ${esc(this.fnLabel(d, e.fn))}">
+        return `<div class="tile" data-drop="${d.address}|${bit}"><div class="t">${addr === null ? `<div style="font-weight:500;font-size:13px;padding:2px 4px">${esc(this.chDefault(d, bit))}</div>` : `<input class="name" style="font-weight:500;font-size:13px;width:100%;box-sizing:border-box;border:1px solid transparent;border-radius:6px;padding:2px 4px;background:transparent;color:var(--primary-text-color)" data-a="channel-name" data-v="${addr}" value="${esc(uname)}" placeholder="${esc(this.chDefault(d, bit))} – ${t("Namen vergeben…")}" title="${t("Kanal benennen")}">`}
+          ${uname ? `<div class="note" style="padding-left:4px">${esc(this.chDefault(d, bit))}</div>` : sugg ? `<button class="b sm" style="margin:2px 0 0 4px" data-a="channel-sugg" data-v="${addr}|${esc(sugg)}">${t("Name übernehmen:")} ${esc(sugg)}</button>` : ""}</div>
+          ${mine.map((e) => `<div class="entry ${e.pending ? "pending" : ""} ${e.removed ? "removed" : ""}" title="${t("Zeile {row}: Funktion {fn}", { row: e.row, fn: e.fn })} – ${esc(this.fnLabel(d, e.fn))}">
             <div><div class="nm">${esc(this.senderName(e.id))}${this.keyShort(e.key) ? ` <span class="muted" style="font-weight:400">· ${esc(this.keyLabel(e.key))}</span>` : ""}</div>
             <div class="muted">${esc(this.fnLabel(d, e.fn))}</div></div>
-            ${e.pending ? `<button class="x" style="color:var(--secondary-text-color)" data-a="revert" data-v="${d.address}|${e.row}" title="Änderung zurücknehmen">↺</button>`
-              : `<button class="x" data-a="unassign" data-v="${d.address}|${e.row}|${bit}" title="Zuordnung entfernen">✕</button>`}</div>`).join("")}
-          <select data-a="assign" data-v="${d.address}|${bit}"><option value="">+ Sender zuordnen…</option>${opts.map(([v, l]) => `<option value="${esc(v)}">${esc(l)}</option>`).join("")}</select>
+            ${e.pending ? `<button class="x" style="color:var(--secondary-text-color)" data-a="revert" data-v="${d.address}|${e.row}" title="${t("Änderung zurücknehmen")}">↺</button>`
+              : `<button class="x" data-a="unassign" data-v="${d.address}|${e.row}|${bit}" title="${t("Zuordnung entfernen")}">✕</button>`}</div>`).join("")}
+          <select data-a="assign" data-v="${d.address}|${bit}"><option value="">${t("+ Sender zuordnen…")}</option>${opts.map(([v, l]) => `<option value="${esc(v)}">${esc(l)}</option>`).join("")}</select>
         </div>`;
       };
       const n = Object.keys(this.pendingFor(d.address)).length;
-      return `<div class="card" style="padding:12px"><div class="row"><b class="grow">${esc(this.devLabel(d))}</b><span class="muted">${esc(d.type.description)}</span>${n ? `<span class="badge w">${n} geändert</span>` : ""}</div>
-        ${unread ? `<div class="muted" style="margin-top:6px">Speicher noch nicht gelesen – zuerst unter „Geräte“ „Bus scannen“.</div>` : `<div class="tiles">${chans.map(tile).join("")}</div>`}
-        ${this.isDali(d) && !unread ? `<div style="margin-top:6px"><button class="b sm" data-a="dali-all" data-v="${d.address}">${(s.daliAll || {})[d.address] ? "Nur belegte und benannte Gruppen zeigen" : `Alle 16 DALI-Gruppen zeigen (${daliHidden} ausgeblendet)`}</button></div>` : ""}</div>`;
+      return `<div class="card" style="padding:12px"><div class="row"><b class="grow">${esc(this.devLabel(d))}</b><span class="muted">${esc(d.type.description)}</span>${n ? `<span class="badge w">${t("{n} geändert", { n })}</span>` : ""}</div>
+        ${unread ? `<div class="muted" style="margin-top:6px">${t("Speicher noch nicht gelesen – zuerst unter „Geräte“ „Bus scannen“.")}</div>` : `<div class="tiles">${chans.map(tile).join("")}</div>`}
+        ${this.isDali(d) && !unread ? `<div style="margin-top:6px"><button class="b sm" data-a="dali-all" data-v="${d.address}">${(s.daliAll || {})[d.address] ? t("Nur belegte und benannte Gruppen zeigen") : t("Alle 16 DALI-Gruppen zeigen ({n} ausgeblendet)", { n: daliHidden })}</button></div>` : ""}</div>`;
     }).join("");
     const pendDevs = Object.keys(s.pending).length;
     const pendRows = Object.values(s.pending).reduce((a, p) => a + Object.keys(p).length, 0);
     return `<div class="card"><div class="row">
-        <div class="grow"><b>Sender erkennen</b><div class="muted">Lauschen starten, dann nacheinander die Taster betätigen. Erkannte Sender bleiben gespeichert und können benannt werden.</div></div>
+        <div class="grow"><b>${t("Sender erkennen")}</b><div class="muted">${t("Lauschen starten, dann nacheinander die Taster betätigen. Erkannte Sender bleiben gespeichert und können benannt werden.")}</div></div>
         <select data-a="monitor-secs" style="font:inherit;padding:6px;border-radius:8px;border:1px solid var(--divider-color);background:var(--card-background-color);color:var(--primary-text-color)">
-          ${[[60, "1 Minute"], [120, "2 Minuten"], [300, "5 Minuten"], [900, "15 Minuten"]].map(([v, l]) => `<option value="${v}" ${s.monitorSecs === v ? "selected" : ""}>${l}</option>`).join("")}</select>
-        ${s.monitoring ? `<button class="b" data-a="monitor-stop">Stoppen</button>` : `<button class="b p" data-a="monitor-start" ${s.busy || !this.canWrite ? "disabled" : ""}>Lauschen starten</button>`}</div>
+          ${[[60, "1 Minute"], [120, "2 Minuten"], [300, "5 Minuten"], [900, "15 Minuten"]].map(([v, l]) => `<option value="${v}" ${s.monitorSecs === v ? "selected" : ""}>${t(l)}</option>`).join("")}</select>
+        ${s.monitoring ? `<button class="b" data-a="monitor-stop">${t("Stoppen")}</button>` : `<button class="b p" data-a="monitor-start" ${s.busy || !this.canWrite ? "disabled" : ""}>${t("Lauschen starten")}</button>`}</div>
         <div class="row" style="margin-top:8px;gap:16px">
-          <label class="muted"><input type="checkbox" data-a="hide-bus" ${s.hideBus ? "checked" : ""}> Rückmeldungen der Aktoren ausblenden${s.hideBus && hiddenCount ? ` (${hiddenCount} ausgeblendet)` : ""}</label>
-          <span class="grow"></span><button class="b sm" data-a="senders-clear">Unbenannte entfernen</button></div></div>
+          <label class="muted"><input type="checkbox" data-a="hide-bus" ${s.hideBus ? "checked" : ""}> ${t("Rückmeldungen der Aktoren ausblenden")}${s.hideBus && hiddenCount ? ` (${t("{n} ausgeblendet", { n: hiddenCount })})` : ""}</label>
+          <span class="grow"></span><button class="b sm" data-a="senders-clear">${t("Unbenannte entfernen")}</button></div></div>
       <div class="learn"><div>
-        <div class="row" style="margin:0 0 6px"><span class="muted grow">${list.length} Sender · Chips auf einen Kanal ziehen</span>
+        <div class="row" style="margin:0 0 6px"><span class="muted grow">${t("{n} Sender · Chips auf einen Kanal ziehen", { n: list.length })}</span>
           <select data-a="type-filter" style="font:inherit;font-size:12.5px;padding:3px 6px;border-radius:6px;border:1px solid var(--divider-color);background:var(--card-background-color);color:var(--primary-text-color)">
-            <option value="">Alle Typen</option>${Object.entries(s.info?.sender_types || {}).filter(([k]) => k !== "unknown").map(([k, v]) => `<option value="${k}" ${s.typeFilter === k ? "selected" : ""}>${esc(v.label)}</option>`).join("")}
-            <option value="__none" ${s.typeFilter === "__none" ? "selected" : ""}>Ohne Typ</option></select></div>
-        ${cards || `<div class="card empty-state">Noch keine Sender. Starte „Lauschen“ und drücke deine Taster.</div>`}</div>
-        <div>${tiles || `<div class="card empty-state">Keine Aktoren mit ID-Tabelle bekannt. Zuerst unter „Geräte“ den Bus scannen.</div>`}
-        ${pendDevs ? `<div class="pendingbar"><b>${pendRows} Änderung${pendRows > 1 ? "en" : ""} an ${pendDevs} Gerät${pendDevs > 1 ? "en" : ""}</b><span class="grow"></span>
-          <button class="b" data-a="discard-all">Alle verwerfen</button>${this.canWrite ? `<button class="b p" data-a="confirm-all" ${s.busy ? "disabled" : ""}>Auf Geräte schreiben</button>` : `<button class="b p" data-a="plan-save">Vormerken</button>`}</div>` : ""}</div></div>`;
+            <option value="">${t("Alle Typen")}</option>${Object.entries(s.info?.sender_types || {}).filter(([k]) => k !== "unknown").map(([k, v]) => `<option value="${k}" ${s.typeFilter === k ? "selected" : ""}>${esc(v.label)}</option>`).join("")}
+            <option value="__none" ${s.typeFilter === "__none" ? "selected" : ""}>${t("Ohne Typ")}</option></select></div>
+        ${cards || `<div class="card empty-state">${t("Noch keine Sender. Starte „Lauschen“ und drücke deine Taster.")}</div>`}</div>
+        <div>${tiles || `<div class="card empty-state">${t("Keine Aktoren mit ID-Tabelle bekannt. Zuerst unter „Geräte“ den Bus scannen.")}</div>`}
+        ${pendDevs ? `<div class="pendingbar"><b>${t(pendRows > 1 ? "{rows} Änderungen" : "1 Änderung", { rows: pendRows })} ${t(pendDevs > 1 ? "an {devs} Geräten" : "an 1 Gerät", { devs: pendDevs })}</b><span class="grow"></span>
+          <button class="b" data-a="discard-all">${t("Alle verwerfen")}</button>${this.canWrite ? `<button class="b p" data-a="confirm-all" ${s.busy ? "disabled" : ""}>${t("Auf Geräte schreiben")}</button>` : `<button class="b p" data-a="plan-save">${t("Vormerken")}</button>`}</div>` : ""}</div></div>`;
   }
 
   _confirmAllDialog() {
     const parts = Object.entries(this.s.pending).map(([a, p]) => {
       const d = this.s.devices.find((x) => x.address === +a);
       const rows = Object.keys(p).map(Number).sort((x, y) => x - y).map((r) => {
-        const nb = hexToBytes(p[r]); const desc = isEmptyRow(p[r]) ? "Eintrag löschen" : `${esc(this.senderName(idStr(nb)))} · ${esc(this.fnLabel(d, nb[5]))}`;
+        const nb = hexToBytes(p[r]); const desc = isEmptyRow(p[r]) ? t("Eintrag löschen") : `${esc(this.senderName(idStr(nb)))} · ${esc(this.fnLabel(d, nb[5]))}`;
         return `<tr><td class="mono">${r}</td><td>${desc}</td><td class="mono">${spaced(p[r])}</td></tr>`;
       }).join("");
       return `<h3 style="font-size:15px;margin:12px 0 4px">${esc(this.devLabel(d))}</h3><table><tbody>${rows}</tbody></table>`;
     }).join("");
-    return `<div class="overlay"><div class="dialog"><h2>Änderungen auf die Geräte schreiben?</h2>
-      <p class="muted">Pro Gerät wird der Bus kurz gesperrt, der Speicher gesichert, geschrieben und jede Zeile zurückgelesen.</p>${parts}
-      <div class="row" style="justify-content:flex-end;margin-top:14px"><button class="b" data-a="close">Abbrechen</button><button class="b p" data-a="write-all">Jetzt schreiben</button></div></div></div>`;
+    return `<div class="overlay"><div class="dialog"><h2>${t("Änderungen auf die Geräte schreiben?")}</h2>
+      <p class="muted">${t("Pro Gerät wird der Bus kurz gesperrt, der Speicher gesichert, geschrieben und jede Zeile zurückgelesen.")}</p>${parts}
+      <div class="row" style="justify-content:flex-end;margin-top:14px"><button class="b" data-a="close">${t("Abbrechen")}</button><button class="b p" data-a="write-all">${t("Jetzt schreiben")}</button></div></div></div>`;
   }
 
   _sitesView() {
     const s = this.s; const st = this.st;
     const secure = window.isSecureContext; const serial = !!navigator.serial;
-    const srcLabel = { bus: "vom Bus", pct14: "PCT14-Export", "pct14+bus": "PCT14 + Bus", project: "Projektdatei" };
+    const srcLabel = { bus: t("vom Bus"), pct14: t("PCT14-Export"), "pct14+bus": t("PCT14 + Bus"), project: t("Projektdatei") };
     const rows = s.sites.map((x) => `<tr>
-      <td><input class="txt" style="width:100%;box-sizing:border-box;font-weight:500" data-a="site-name" data-v="${esc(x.id)}" value="${esc(x.name)}" placeholder="${esc(this.siteLabel({ ...x, name: "" }))} – Namen vergeben…">
-        <div class="note mono">${esc(x.base_id || "ohne FAM14")}</div></td>
-      <td><input class="txt" style="width:130px" data-a="site-loc" data-v="${esc(x.id)}" value="${esc(x.location)}" placeholder="Ort, z. B. UV EG"></td>
+      <td><input class="txt" style="width:100%;box-sizing:border-box;font-weight:500" data-a="site-name" data-v="${esc(x.id)}" value="${esc(x.name)}" placeholder="${esc(this.siteLabel({ ...x, name: "" }))} – ${t("Namen vergeben…")}">
+        <div class="note mono">${esc(x.base_id || t("ohne FAM14"))}</div></td>
+      <td><input class="txt" style="width:130px" data-a="site-loc" data-v="${esc(x.id)}" value="${esc(x.location)}" placeholder="${t("Ort, z. B. UV EG")}"></td>
       <td><span class="badge">${esc(srcLabel[x.source] || x.source)}</span></td>
-      <td>${x.devices}${x.devices ? `<div class="note">${x.read} gelesen</div>` : ""}</td>
-      <td title="${esc(x.feedback.map((f) => `Adr. ${f.address} → ${f.id}`).join("\n"))}">${x.feedback.length || "–"}</td>
-      <td>${x.pending ? `<span class="badge w">${x.pending} vorgemerkt</span>` : ""}</td>
-      <td style="white-space:nowrap">${x.connected ? `<span class="badge ok">verbunden</span> ` : ""}${x.active ? `<span class="badge">ausgewählt</span>` : ""}</td>
-      <td style="text-align:right;white-space:nowrap">${x.active ? "" : `<button class="b sm" data-a="site-open" data-v="${esc(x.id)}">Öffnen</button>`}
-        <button class="b sm d" data-a="site-del" data-v="${esc(x.id)}" title="Anlage aus Home Assistant entfernen">✕</button></td></tr>`).join("");
+      <td>${x.devices}${x.devices ? `<div class="note">${t("{n} gelesen", { n: x.read })}</div>` : ""}</td>
+      <td title="${esc(x.feedback.map((f) => `${t("Adr.")} ${f.address} → ${f.id}`).join("\n"))}">${x.feedback.length || "–"}</td>
+      <td>${x.pending ? `<span class="badge w">${t("{n} vorgemerkt", { n: x.pending })}</span>` : ""}</td>
+      <td style="white-space:nowrap">${x.connected ? `<span class="badge ok">${t("verbunden")}</span> ` : ""}${x.active ? `<span class="badge">${t("ausgewählt")}</span>` : ""}</td>
+      <td style="text-align:right;white-space:nowrap">${x.active ? "" : `<button class="b sm" data-a="site-open" data-v="${esc(x.id)}">${t("Öffnen")}</button>`}
+        <button class="b sm d" data-a="site-del" data-v="${esc(x.id)}" title="${t("Anlage aus Home Assistant entfernen")}">✕</button></td></tr>`).join("");
     const fb = (s.site?.feedback || []);
-    const bridgeCard = `<div class="card"><div class="row"><div class="grow"><b>Laptop-Brücke</b>
-        <div class="muted">Laptop per Mini-USB an den FAM14 des Verteilers stecken und hier verbinden. Der Browser reicht die Daten nur an Home Assistant weiter – Sicherungen, Namen und Zuordnungen landen direkt hier.</div></div>
-        ${s.bridge.active ? `<button class="b" data-a="bridge-detect" ${s.busy ? "disabled" : ""}>Anlage erkennen</button><button class="b" data-a="bridge-close">Trennen</button>`
-          : `<button class="b p" data-a="bridge-open" ${!secure || !serial ? "disabled" : ""}>Laptop verbinden</button>`}</div>
-      ${s.bridge.active ? `<div class="note" style="margin-top:6px">Verbunden: ${esc(s.bridge.label || "USB-Gerät")}${st.connected_site ? ` · am Bus: ${esc(st.connected_site)}` : ""}</div>` : ""}
-      ${!secure ? `<div class="err">Diese Seite ist nicht über HTTPS geöffnet. Der Browser erlaubt USB-Zugriff (Web Serial) nur auf HTTPS-Seiten – öffne Home Assistant über eine HTTPS-Adresse (eigenes Zertifikat oder Nabu Casa).</div>`
-        : !serial ? `<div class="err">Dieser Browser unterstützt Web Serial nicht. Nutze Chrome, Edge, Opera oder Firefox ab Version 151 auf einem Computer.</div>` : ""}</div>`;
+    const bridgeCard = `<div class="card"><div class="row"><div class="grow"><b>${t("Laptop-Brücke")}</b>
+        <div class="muted">${t("Laptop per Mini-USB an den FAM14 des Verteilers stecken und hier verbinden. Der Browser reicht die Daten nur an Home Assistant weiter – Sicherungen, Namen und Zuordnungen landen direkt hier.")}</div></div>
+        ${s.bridge.active ? `<button class="b" data-a="bridge-detect" ${s.busy ? "disabled" : ""}>${t("Anlage erkennen")}</button><button class="b" data-a="bridge-close">${t("Trennen")}</button>`
+          : `<button class="b p" data-a="bridge-open" ${!secure || !serial ? "disabled" : ""}>${t("Laptop verbinden")}</button>`}</div>
+      ${s.bridge.active ? `<div class="note" style="margin-top:6px">${t("Verbunden:")} ${esc(s.bridge.label || t("USB-Gerät"))}${st.connected_site ? ` · ${t("am Bus:")} ${esc(st.connected_site)}` : ""}</div>` : ""}
+      ${!secure ? `<div class="err">${t("Diese Seite ist nicht über HTTPS geöffnet. Der Browser erlaubt USB-Zugriff (Web Serial) nur auf HTTPS-Seiten – öffne Home Assistant über eine HTTPS-Adresse (eigenes Zertifikat oder Nabu Casa).")}</div>`
+        : !serial ? `<div class="err">${t("Dieser Browser unterstützt Web Serial nicht. Nutze Chrome, Edge, Opera oder Firefox ab Version 151 auf einem Computer.")}</div>` : ""}</div>`;
     return `${bridgeCard}
-      <div class="card"><div class="row"><div class="grow"><b>Anlagen im Haus</b><div class="muted">Eine Anlage je FAM14, erkannt an dessen Basis-ID. Neue Anlagen entstehen beim Scan, beim Verbinden eines Laptops oder per PCT14-Import.</div></div>
-        <button class="b" data-a="pct-import">PCT14-Export importieren…</button><input type="file" accept=".xml,text/xml,application/xml" id="pct-file" style="display:none" data-a="pct-file">
-        <button class="b" data-a="prj-export" ${s.sites.length ? "" : "disabled"}>Projekt exportieren</button>
-        <button class="b" data-a="prj-import">Projekt importieren…</button><input type="file" accept=".json,application/json" id="prj-file" style="display:none" data-a="prj-file"></div>
-        ${rows ? `<table style="margin-top:10px"><thead><tr><th>Name / Basis-ID</th><th>Ort</th><th>Quelle</th><th>Geräte</th><th title="Busadressen, deren Zustand der FAM14 per Funk meldet">Funk-Rückm.</th><th></th><th></th><th></th></tr></thead><tbody>${rows}</tbody></table>`
-          : `<div class="empty-state">Noch keine Anlage. Verbinde einen Laptop mit einem FAM14, scanne den Bus oder importiere einen PCT14-Export.</div>`}</div>
-      <div class="card"><div class="row"><div class="grow"><b>Home Assistant per Funkstick</b>
-        <div class="muted">Jeder Kanal im Haus bekommt eine eigene Sender-ID des Funksticks (Basis-ID + 1, 2, 3 …) und wird direkt in die ID-Tabellen eingetragen – ohne Einlernen am Drehschalter. Die Einträge werden vorgemerkt und beim Anschluss der jeweiligen Anlage geschrieben.</div></div>
-        <button class="b p" data-a="ha-assist" ${s.sites.length ? "" : "disabled"}>HA-Sender eintragen…</button></div>
-        ${fb.length ? `<div style="margin-top:10px"><div class="muted">Rückmelde-IDs von „${esc(this.siteLabel(s.site))}“ (für die Steuer-Integration):</div>
-          <div class="row" style="gap:6px;margin-top:4px">${fb.map((f) => `<span class="badge mono" title="Busadresse ${f.address}">Adr. ${f.address} → ${esc(f.id)}</span>`).join("")}</div></div>` : ""}</div>`;
+      <div class="card"><div class="row"><div class="grow"><b>${t("Anlagen im Haus")}</b><div class="muted">${t("Eine Anlage je FAM14, erkannt an dessen Basis-ID. Neue Anlagen entstehen beim Scan, beim Verbinden eines Laptops oder per PCT14-Import.")}</div></div>
+        <button class="b" data-a="pct-import">${t("PCT14-Export importieren…")}</button><input type="file" accept=".xml,text/xml,application/xml" id="pct-file" style="display:none" data-a="pct-file">
+        <button class="b" data-a="prj-export" ${s.sites.length ? "" : "disabled"}>${t("Projekt exportieren")}</button>
+        <button class="b" data-a="prj-import">${t("Projekt importieren…")}</button><input type="file" accept=".json,application/json" id="prj-file" style="display:none" data-a="prj-file"></div>
+        ${rows ? `<table style="margin-top:10px"><thead><tr><th>${t("Name / Basis-ID")}</th><th>${t("Ort")}</th><th>${t("Quelle")}</th><th>${t("Geräte")}</th><th title="${t("Busadressen, deren Zustand der FAM14 per Funk meldet")}">${t("Funk-Rückm.")}</th><th></th><th></th><th></th></tr></thead><tbody>${rows}</tbody></table>`
+          : `<div class="empty-state">${t("Noch keine Anlage. Verbinde einen Laptop mit einem FAM14, scanne den Bus oder importiere einen PCT14-Export.")}</div>`}</div>
+      <div class="card"><div class="row"><div class="grow"><b>${t("Home Assistant per Funkstick")}</b>
+        <div class="muted">${t("Jeder Kanal im Haus bekommt eine eigene Sender-ID des Funksticks (Basis-ID + 1, 2, 3 …) und wird direkt in die ID-Tabellen eingetragen – ohne Einlernen am Drehschalter. Die Einträge werden vorgemerkt und beim Anschluss der jeweiligen Anlage geschrieben.")}</div></div>
+        <button class="b p" data-a="ha-assist" ${s.sites.length ? "" : "disabled"}>${t("HA-Sender eintragen…")}</button></div>
+        ${fb.length ? `<div style="margin-top:10px"><div class="muted">${t("Rückmelde-IDs von „{site}“ (für die Steuer-Integration):", { site: esc(this.siteLabel(s.site)) })}</div>
+          <div class="row" style="gap:6px;margin-top:4px">${fb.map((f) => `<span class="badge mono" title="${t("Busadresse {n}", { n: f.address })}">${t("Adr.")} ${f.address} → ${esc(f.id)}</span>`).join("")}</div></div>` : ""}</div>`;
   }
 
   _backupsView() {
     const s = this.s;
     const rows = s.backups.map((b) => `<tr><td>${esc(b.name)}<div class="note mono">${esc(b.id)}</div></td>
-      <td>${fmtDate(b.created)}</td><td><span class="badge ${b.kind === "auto" ? "" : "ok"}">${b.kind === "auto" ? "automatisch" : b.kind === "import" ? "importiert" : "manuell"}</span></td>
+      <td>${fmtDate(b.created)}</td><td><span class="badge ${b.kind === "auto" ? "" : "ok"}">${b.kind === "auto" ? t("automatisch") : b.kind === "import" ? t("importiert") : t("manuell")}</span></td>
       <td>${b.devices}</td>
-      <td style="text-align:right;white-space:nowrap"><button class="b sm" data-a="bk-download" data-v="${esc(b.id)}">Herunterladen</button>
-      <button class="b sm" data-a="bk-restore" data-v="${esc(b.id)}" ${s.busy ? "disabled" : ""}>Wiederherstellen…</button>
-      <button class="b sm d" data-a="bk-delete" data-v="${esc(b.id)}">Löschen</button></td></tr>`).join("");
-    return `<div class="card"><div class="row"><div class="grow"><b>Sicherungen</b><div class="muted">Kompletter Speicher aller Busgeräte. Vor jedem Schreibvorgang wird zusätzlich automatisch der Speicher des betroffenen Geräts gesichert. Ablage: <span class="mono">config/eltako_bus_config/backups</span></div></div>
-      <input class="hex" style="width:220px;font-family:inherit" placeholder="Name der Sicherung" data-a="bk-name">
-      <button class="b p" data-a="bk-create" ${s.busy ? "disabled" : ""}>Neue Sicherung</button>
-      <button class="b" data-a="bk-import">Importieren…</button><input type="file" accept=".json,application/json" id="bk-file" style="display:none" data-a="bk-file"></div></div>
-      <div class="card">${rows ? `<table><thead><tr><th>Name</th><th>Erstellt</th><th>Art</th><th>Geräte</th><th></th></tr></thead><tbody>${rows}</tbody></table>` : `<div class="empty-state">Noch keine Sicherungen. Lege vor der ersten Änderung eine an.</div>`}</div>`;
+      <td style="text-align:right;white-space:nowrap"><button class="b sm" data-a="bk-download" data-v="${esc(b.id)}">${t("Herunterladen")}</button>
+      <button class="b sm" data-a="bk-restore" data-v="${esc(b.id)}" ${s.busy ? "disabled" : ""}>${t("Wiederherstellen…")}</button>
+      <button class="b sm d" data-a="bk-delete" data-v="${esc(b.id)}">${t("Löschen")}</button></td></tr>`).join("");
+    return `<div class="card"><div class="row"><div class="grow"><b>${t("Sicherungen")}</b><div class="muted">${t("Kompletter Speicher aller Busgeräte. Vor jedem Schreibvorgang wird zusätzlich automatisch der Speicher des betroffenen Geräts gesichert. Ablage:")} <span class="mono">config/eltako_bus_config/backups</span></div></div>
+      <input class="hex" style="width:220px;font-family:inherit" placeholder="${t("Name der Sicherung")}" data-a="bk-name">
+      <button class="b p" data-a="bk-create" ${s.busy ? "disabled" : ""}>${t("Neue Sicherung")}</button>
+      <button class="b" data-a="bk-import">${t("Importieren…")}</button><input type="file" accept=".json,application/json" id="bk-file" style="display:none" data-a="bk-file"></div></div>
+      <div class="card">${rows ? `<table><thead><tr><th>${t("Name")}</th><th>${t("Erstellt")}</th><th>${t("Art")}</th><th>${t("Geräte")}</th><th></th></tr></thead><tbody>${rows}</tbody></table>` : `<div class="empty-state">${t("Noch keine Sicherungen. Lege vor der ersten Änderung eine an.")}</div>`}</div>`;
   }
 
   _infoView() {
     const i = this.s.info; const st = this.st;
-    const gw = { fam14: "FAM14 (Mini-USB)", fgw14usb: "FGW14-USB (experimentell)", rs485: "RS485-Adapter", bridge: "nur Laptop-Brücke" }[i?.gateway] || i?.gateway;
+    const gw = { fam14: t("FAM14 (Mini-USB)"), fgw14usb: t("FGW14-USB (experimentell)"), rs485: t("RS485-Adapter"), bridge: t("nur Laptop-Brücke") }[i?.gateway] || i?.gateway;
     const p = this.s.probe;
-    return `<div class="card"><b>Verbindung</b><div class="kv" style="margin-top:10px">
-      <span class="muted">Schnittstelle</span><span class="mono">${esc(i?.port || "kein fester Anschluss")}</span>
+    return `<div class="card"><b>${t("Verbindung")}</b><div class="kv" style="margin-top:10px">
+      <span class="muted">${t("Schnittstelle")}</span><span class="mono">${esc(i?.port || t("kein fester Anschluss"))}</span>
       <span class="muted">Gateway</span><span>${esc(gw)}</span>
-      <span class="muted">Laptop-Brücke</span><span>${st.bridge ? `verbunden${this.s.bridge.label ? ` (${esc(this.s.bridge.label)})` : ""}` : "–"}</span>
-      <span class="muted">Basis-ID (FAM14)</span><span class="mono">${esc(st.base_id || "–")}</span>
-      <span class="muted">Bussperre bestätigt</span><span>${st.fam_ack == null ? "–" : st.fam_ack ? "ja (FAM14 antwortet)" : "nein"}</span>
-      <span class="muted">Echo auf der Leitung</span><span>${st.echo == null ? "–" : st.echo ? "ja" : "nein"}</span></div>
-      <div class="row" style="margin-top:14px"><button class="b p" data-a="probe" ${this.s.busy || !this.reachable ? "disabled" : ""}>Verbindung testen</button>
-      <span class="muted">Prüft Bussperre, FAM14 und ob Geräte auf Speicheranfragen antworten.</span></div>
+      <span class="muted">${t("Laptop-Brücke")}</span><span>${st.bridge ? `${t("verbunden")}${this.s.bridge.label ? ` (${esc(this.s.bridge.label)})` : ""}` : "–"}</span>
+      <span class="muted">${t("Basis-ID (FAM14)")}</span><span class="mono">${esc(st.base_id || "–")}</span>
+      <span class="muted">${t("Bussperre bestätigt")}</span><span>${st.fam_ack == null ? "–" : st.fam_ack ? t("ja (FAM14 antwortet)") : t("nein")}</span>
+      <span class="muted">${t("Echo auf der Leitung")}</span><span>${st.echo == null ? "–" : st.echo ? t("ja") : t("nein")}</span></div>
+      <div class="row" style="margin-top:14px"><button class="b p" data-a="probe" ${this.s.busy || !this.reachable ? "disabled" : ""}>${t("Verbindung testen")}</button>
+      <span class="muted">${t("Prüft Bussperre, FAM14 und ob Geräte auf Speicheranfragen antworten.")}</span></div>
       ${p ? `<div class="kv" style="margin-top:12px">
-        <span class="muted">FAM14 bestätigt Sperre</span><span>${p.fam_lock_ack ? "✔" : "✘"}</span>
-        <span class="muted">FAM14 gefunden</span><span>${p.fam_found ? "✔" : "✘"}</span>
-        <span class="muted">Geräte antworten</span><span>${p.devices_answering.length ? `✔ (Adresse ${p.devices_answering.join(", ")})` : "✘ (Adressen 1–16 geprüft)"}</span>
-        <span class="muted">Speicher lesbar</span><span>${p.memory_read_ok ? `✔ <span class="mono">${esc(p.sample_row)}</span>` : "✘"}</span>
-        <span class="muted">Telegramme empfangen</span><span>${p.frames_received}</span></div>
-        <div class="note" style="margin-top:8px">${p.memory_read_ok ? "Speicherzugriff funktioniert – alle Funktionen sind nutzbar." : "Speicherzugriff funktioniert über dieses Gateway nicht. Verbinde Home Assistant mit der Mini-USB-Buchse des FAM14 und wähle in der Integration „FAM14“."}</div>` : ""}</div>
-      <div class="card"><b>Funktest</b>
-        <div class="muted" style="margin-top:4px">Legt ein Funktelegramm auf den Bus. Ob der FAM14 es in die Luft sendet, zeigt ein Funkaktor im Lernmodus (z. B. Baureihe 61/62) oder ein Funkstick, der mithört. Der Bus bleibt dabei frei.</div>
-        <div class="row" style="margin-top:10px"><label class="muted">Sender-ID</label>
+        <span class="muted">${t("FAM14 bestätigt Sperre")}</span><span>${p.fam_lock_ack ? "✔" : "✘"}</span>
+        <span class="muted">${t("FAM14 gefunden")}</span><span>${p.fam_found ? "✔" : "✘"}</span>
+        <span class="muted">${t("Geräte antworten")}</span><span>${p.devices_answering.length ? `✔ (${t("Adresse")} ${p.devices_answering.join(", ")})` : `✘ (${t("Adressen 1–16 geprüft")})`}</span>
+        <span class="muted">${t("Speicher lesbar")}</span><span>${p.memory_read_ok ? `✔ <span class="mono">${esc(p.sample_row)}</span>` : "✘"}</span>
+        <span class="muted">${t("Telegramme empfangen")}</span><span>${p.frames_received}</span></div>
+        <div class="note" style="margin-top:8px">${p.memory_read_ok ? t("Speicherzugriff funktioniert – alle Funktionen sind nutzbar.") : t("Speicherzugriff funktioniert über dieses Gateway nicht. Verbinde Home Assistant mit der Mini-USB-Buchse des FAM14 und wähle in der Integration „FAM14“.")}</div>` : ""}</div>
+      <div class="card"><b>${t("Funktest")}</b>
+        <div class="muted" style="margin-top:4px">${t("Legt ein Funktelegramm auf den Bus. Ob der FAM14 es in die Luft sendet, zeigt ein Funkaktor im Lernmodus (z. B. Baureihe 61/62) oder ein Funkstick, der mithört. Der Bus bleibt dabei frei.")}</div>
+        <div class="row" style="margin-top:10px"><label class="muted">${t("Sender-ID")}</label>
           <input class="txt mono" style="width:130px" data-a="radio-sender" value="${esc(this.s.radio.sender)}" placeholder="FF-AA-80-01">
-          <button class="b" data-a="radio" data-v="teach_in" ${this.s.busy || !this.canWrite ? "disabled" : ""}>Lerntelegramm A5-38-08</button>
-          <button class="b" data-a="radio" data-v="on" ${this.s.busy || !this.canWrite ? "disabled" : ""}>Ein</button>
-          <button class="b" data-a="radio" data-v="off" ${this.s.busy || !this.canWrite ? "disabled" : ""}>Aus</button></div>
-        ${this.s.radio.last ? `<div class="note mono" style="margin-top:6px">Gesendet: ${esc(this.s.radio.last)}</div>` : ""}</div>
-      <div class="card"><b>Hinweise</b><ul class="muted" style="line-height:1.6">
-      <li>Vor dem Schreiben sichert die Integration den Speicher des Geräts automatisch und liest jede geschriebene Zeile zur Kontrolle zurück.</li>
-      <li>PCT14 und diese Integration dürfen nicht gleichzeitig auf den FAM14 zugreifen.</li>
-      <li>Die Gerätesteuerung (Licht, Rollläden …) übernimmt weiterhin deine Steuer-Integration. Sender-IDs aus Home Assistant trägst du unter „Anlagen → HA-Sender eintragen“ oder in der ID-Tabelle mit der Funktion „… vom Controller (GFVS)“ ein.</li></ul></div>`;
+          <button class="b" data-a="radio" data-v="teach_in" ${this.s.busy || !this.canWrite ? "disabled" : ""}>${t("Lerntelegramm A5-38-08")}</button>
+          <button class="b" data-a="radio" data-v="on" ${this.s.busy || !this.canWrite ? "disabled" : ""}>${t("Ein")}</button>
+          <button class="b" data-a="radio" data-v="off" ${this.s.busy || !this.canWrite ? "disabled" : ""}>${t("Aus")}</button></div>
+        ${this.s.radio.last ? `<div class="note mono" style="margin-top:6px">${t("Gesendet:")} ${esc(this.s.radio.last)}</div>` : ""}</div>
+      <div class="card"><b>${t("Hinweise")}</b><ul class="muted" style="line-height:1.6">
+      <li>${t("Vor dem Schreiben sichert die Integration den Speicher des Geräts automatisch und liest jede geschriebene Zeile zur Kontrolle zurück.")}</li>
+      <li>${t("PCT14 und diese Integration dürfen nicht gleichzeitig auf den FAM14 zugreifen.")}</li>
+      <li>${t("Die Gerätesteuerung (Licht, Rollläden …) übernimmt weiterhin deine Steuer-Integration. Sender-IDs aus Home Assistant trägst du unter „Anlagen → HA-Sender eintragen“ oder in der ID-Tabelle mit der Funktion „… vom Controller (GFVS)“ ein.")}</li></ul></div>`;
   }
 
   // ---------------------------------------------------------------- dialogs
@@ -787,32 +840,32 @@ class EltakoPctPanel extends HTMLElement {
     if (g.type === "confirm-all") return this._confirmAllDialog();
     if (g.type === "ha-assist") return this._assistDialog(g);
     if (g.type === "confirm") return `<div class="overlay"><div class="dialog"><h2>${esc(g.title)}</h2><p>${esc(g.text)}</p>
-      <div class="row" style="justify-content:flex-end"><button class="b" data-a="close">Abbrechen</button><button class="b p ${g.danger ? "d" : ""}" data-a="dlg-ok">${esc(g.ok)}</button></div></div></div>`;
+      <div class="row" style="justify-content:flex-end"><button class="b" data-a="close">${t("Abbrechen")}</button><button class="b p ${g.danger ? "d" : ""}" data-a="dlg-ok">${esc(g.ok)}</button></div></div></div>`;
     return "";
   }
 
   _assistDialog(g) {
     const bySite = {};
-    for (const t of g.targets || []) (bySite[t.site] = bySite[t.site] || []).push(t);
-    const key = (t) => `${t.site}|${t.address}|${t.bit}`;
-    const list = Object.entries(bySite).map(([site, ts]) => `<h3 style="font-size:15px;margin:12px 0 4px">${esc(ts[0].site_name)}</h3>${ts.map((t) => {
-      const dis = !t.known;
-      return `<label class="tgt ${dis ? "off" : ""}"><input type="checkbox" data-f="tgt" data-v="${esc(key(t))}" ${g.sel.includes(key(t)) ? "checked" : ""} ${dis ? "disabled" : ""}>
-        <span class="grow"><b>${esc(t.label)}</b> <span class="muted">${esc(t.label !== t.default_label ? t.default_label : t.device)}</span></span>
-        ${dis ? `<span class="note">ID-Tabelle unbekannt</span>` : t.existing.length ? `<span class="note mono" title="Bereits eingetragene Controller-IDs">schon: ${esc(t.existing.join(", "))}</span>` : ""}</label>`;
+    for (const tg of g.targets || []) (bySite[tg.site] = bySite[tg.site] || []).push(tg);
+    const key = (tg) => `${tg.site}|${tg.address}|${tg.bit}`;
+    const list = Object.entries(bySite).map(([site, ts]) => `<h3 style="font-size:15px;margin:12px 0 4px">${esc(ts[0].site_name)}</h3>${ts.map((tg) => {
+      const dis = !tg.known;
+      return `<label class="tgt ${dis ? "off" : ""}"><input type="checkbox" data-f="tgt" data-v="${esc(key(tg))}" ${g.sel.includes(key(tg)) ? "checked" : ""} ${dis ? "disabled" : ""}>
+        <span class="grow"><b>${esc(tg.label)}</b> <span class="muted">${esc(tg.label !== tg.default_label ? tg.default_label : tg.device)}</span></span>
+        ${dis ? `<span class="note">${t("ID-Tabelle unbekannt")}</span>` : tg.existing.length ? `<span class="note mono" title="${t("Bereits eingetragene Controller-IDs")}">${t("schon:")} ${esc(tg.existing.join(", "))}</span>` : ""}</label>`;
     }).join("")}`).join("");
     const res = g.result;
-    return `<div class="overlay"><div class="dialog"><h2>Home-Assistant-Sender eintragen</h2>
-      <p class="muted">Basis-ID des Funksticks eingeben (steht in der Steuer-Integration, z. B. FF-AA-80-00) und die Kanäle wählen. Jeder Kanal bekommt die nächste freie ID; geschrieben wird beim Anschluss der jeweiligen Anlage.</p>
-      <div class="field"><label>Basis-ID des Funksticks</label><div class="row"><input class="grow mono" data-f="stick" value="${esc(g.stick || "")}" placeholder="FF-AA-80-00">
-        <button class="b" data-a="assist-load">Kanäle laden</button></div><div class="err" id="err-stick">${esc(g.err || "")}</div></div>
-      ${res ? `<div class="card" style="padding:10px"><b>${res.assigned.length} ${res.assigned.length === 1 ? "Kanal" : "Kanäle"} vorgemerkt</b>
-          ${res.assigned.map((a) => `<div class="tgt"><span class="mono">${esc(a.sender_id)}</span><span class="grow">${esc(a.label)}</span><span class="note">Zeile ${a.row}</span></div>`).join("")}
-          ${res.skipped.map((a) => `<div class="tgt off"><span class="grow">Adr. ${a.address}${a.bit >= 0 ? ` K${a.bit + 1}` : ""}</span><span class="note">${esc(a.reason)}</span></div>`).join("")}
-          <div class="note" style="margin-top:6px">In der Steuer-Integration legst du pro Kanal ein Gerät mit genau dieser Sender-ID an.</div></div>`
-        : g.targets ? (list || `<div class="muted">Keine Aktoren mit ID-Tabelle bekannt.</div>`) : ""}
-      <div class="row" style="justify-content:flex-end;margin-top:14px"><button class="b" data-a="close">${res ? "Schließen" : "Abbrechen"}</button>
-        ${res ? "" : `<button class="b p" data-a="assist-ok" ${g.sel.length ? "" : "disabled"}>${g.sel.length ? `${g.sel.length} ${g.sel.length === 1 ? "Kanal" : "Kanäle"} eintragen` : "Kanäle wählen"}</button>`}</div></div></div>`;
+    return `<div class="overlay"><div class="dialog"><h2>${t("Home-Assistant-Sender eintragen")}</h2>
+      <p class="muted">${t("Basis-ID des Funksticks eingeben (steht in der Steuer-Integration, z. B. FF-AA-80-00) und die Kanäle wählen. Jeder Kanal bekommt die nächste freie ID; geschrieben wird beim Anschluss der jeweiligen Anlage.")}</p>
+      <div class="field"><label>${t("Basis-ID des Funksticks")}</label><div class="row"><input class="grow mono" data-f="stick" value="${esc(g.stick || "")}" placeholder="FF-AA-80-00">
+        <button class="b" data-a="assist-load">${t("Kanäle laden")}</button></div><div class="err" id="err-stick">${esc(g.err || "")}</div></div>
+      ${res ? `<div class="card" style="padding:10px"><b>${t(res.assigned.length === 1 ? "1 Kanal vorgemerkt" : "{n} Kanäle vorgemerkt", { n: res.assigned.length })}</b>
+          ${res.assigned.map((a) => `<div class="tgt"><span class="mono">${esc(a.sender_id)}</span><span class="grow">${esc(a.label)}</span><span class="note">${t("Zeile")} ${a.row}</span></div>`).join("")}
+          ${res.skipped.map((a) => `<div class="tgt off"><span class="grow">${t("Adr.")} ${a.address}${a.bit >= 0 ? ` K${a.bit + 1}` : ""}</span><span class="note">${esc(a.reason)}</span></div>`).join("")}
+          <div class="note" style="margin-top:6px">${t("In der Steuer-Integration legst du pro Kanal ein Gerät mit genau dieser Sender-ID an.")}</div></div>`
+        : g.targets ? (list || `<div class="muted">${t("Keine Aktoren mit ID-Tabelle bekannt.")}</div>`) : ""}
+      <div class="row" style="justify-content:flex-end;margin-top:14px"><button class="b" data-a="close">${res ? t("Schließen") : t("Abbrechen")}</button>
+        ${res ? "" : `<button class="b p" data-a="assist-ok" ${g.sel.length ? "" : "disabled"}>${g.sel.length ? t(g.sel.length === 1 ? "1 Kanal eintragen" : "{n} Kanäle eintragen", { n: g.sel.length }) : t("Kanäle wählen")}</button>`}</div></div></div>`;
   }
 
   _editDialog(g) {
@@ -823,38 +876,38 @@ class EltakoPctPanel extends HTMLElement {
     const opt = (k, sel) => `<option value="${k}" ${sel ? "selected" : ""}>${k} – ${esc(this.fnLabel(d, k))}</option>`;
     const qkind = [5, 6].includes(e.key) ? "rocker" : [1, 2, 3, 4].includes(e.key) ? "button" : null;
     const quick = (qkind && d.type.quick_functions?.[qkind]) || [];
-    const fnOpts = (fitting.length ? `<optgroup label="Passend für ${esc(this.typeInfo(sndType)?.label || "")}">${fitting.map((k) => opt(k, k === e.fn)).join("")}</optgroup>` : "")
-      + `<optgroup label="Alle Funktionen">${Object.keys(kf).map(Number).map((k) => opt(k, k === e.fn && !fitting.includes(k))).join("")}</optgroup>`
-      + (kf[e.fn] === undefined ? `<option value="${e.fn}" selected>${e.fn} – unbekannt</option>` : "");
+    const fnOpts = (fitting.length ? `<optgroup label="${t("Passend für {type}", { type: esc(this.typeInfo(sndType)?.label || "") })}">${fitting.map((k) => opt(k, k === e.fn)).join("")}</optgroup>` : "")
+      + `<optgroup label="${t("Alle Funktionen")}">${Object.keys(kf).map(Number).map((k) => opt(k, k === e.fn && !fitting.includes(k))).join("")}</optgroup>`
+      + (kf[e.fn] === undefined ? `<option value="${e.fn}" selected>${e.fn} – ${t("unbekannt")}</option>` : "");
     const keyOpts = Object.entries(this.s.info?.key_labels || {}).map(([k, v]) => `<option value="${k}" ${+k === e.key ? "selected" : ""}>${esc(v)}</option>`).join("")
-      + (this.s.info?.key_labels?.[e.key] === undefined ? `<option value="${e.key}" selected>Taste ${e.key}</option>` : "");
+      + (this.s.info?.key_labels?.[e.key] === undefined ? `<option value="${e.key}" selected>${t("Taste {n}", { n: e.key })}</option>` : "");
     let ch;
     if (d.type.channel_mode === "bitmask" && d.size > 1) {
-      ch = `<div class="chk">${Array.from({ length: Math.min(8, d.size) }, (_, i) => `<label><input type="checkbox" data-f="chbit" data-v="${i}" ${e.ch & (1 << i) ? "checked" : ""}> ${esc(this.chUserName(d, i) || `Kanal ${i + 1}`)}</label>`).join("")}</div>`;
+      ch = `<div class="chk">${Array.from({ length: Math.min(8, d.size) }, (_, i) => `<label><input type="checkbox" data-f="chbit" data-v="${i}" ${e.ch & (1 << i) ? "checked" : ""}> ${esc(this.chUserName(d, i) || t("Kanal {n}", { n: i + 1 }))}</label>`).join("")}</div>`;
     } else if (d.type.channel_mode === "dali_group") {
-      ch = `<select data-f="ch">${Array.from({ length: 17 }, (_, i) => `<option value="${i}" ${i === e.ch ? "selected" : ""}>${esc(i === 16 ? "Alle Gruppen (Broadcast)" : (this.chUserName(d, i) ? `${this.chUserName(d, i)} (Gruppe ${i})` : `DALI-Gruppe ${i}`))}</option>`).join("")}</select>`;
+      ch = `<select data-f="ch">${Array.from({ length: 17 }, (_, i) => `<option value="${i}" ${i === e.ch ? "selected" : ""}>${esc(i === 16 ? t("Alle Gruppen (Broadcast)") : (this.chUserName(d, i) ? `${this.chUserName(d, i)} (${t("Gruppe")} ${i})` : t("DALI-Gruppe {n}", { n: i })))}</option>`).join("")}</select>`;
     } else {
       ch = `<input type="number" min="0" max="255" data-f="ch" value="${e.ch}">`;
     }
-    const chLabel = d.type.channel_mode === "value" ? "Dimmgeschwindigkeit (Kanal-Byte)" : d.type.channel_mode === "dali_group" ? "DALI-Gruppe" : "Kanäle";
+    const chLabel = t(d.type.channel_mode === "value" ? "Dimmgeschwindigkeit (Kanal-Byte)" : d.type.channel_mode === "dali_group" ? "DALI-Gruppe" : "Kanäle");
     const l = g.listen;
-    const listen = l ? `<div class="card" style="margin:0 0 12px;padding:10px"><div class="row"><b class="grow">${l.running ? "Lausche auf Telegramme… jetzt den Taster/Sensor betätigen" : "Empfangene Sender"}</b>${l.running ? "" : `<button class="b sm" data-a="listen">Erneut</button>`}</div>
-      ${l.found.length ? `<table><tbody>${l.found.map((f) => `<tr><td class="mono">${esc(f.sender)}</td><td>${esc(f.kind)}${f.teach_in ? " · Lerntelegramm" : ""}${f.bus_device ? " · Bus-Aktor" : ""}</td><td class="muted">${f.count}×</td><td><button class="b sm" data-a="use-sender" data-v="${esc(f.sender)}">Übernehmen</button></td></tr>`).join("")}</tbody></table>` : `<div class="muted">Noch nichts empfangen.</div>`}</div>` : "";
-    return `<div class="overlay"><div class="dialog"><h2>${g.fromLearn ? "Zuordnen" : `Zeile ${g.row}`} – ${esc(d.type.name)} Adresse ${d.address}</h2>${g.fromLearn ? `<div class="note" style="margin:-6px 0 10px">Zeile ${g.row} · Funktion ist ein Vorschlag – bitte prüfen.</div>` : ""}
+    const listen = l ? `<div class="card" style="margin:0 0 12px;padding:10px"><div class="row"><b class="grow">${l.running ? t("Lausche auf Telegramme… jetzt den Taster/Sensor betätigen") : t("Empfangene Sender")}</b>${l.running ? "" : `<button class="b sm" data-a="listen">${t("Erneut")}</button>`}</div>
+      ${l.found.length ? `<table><tbody>${l.found.map((f) => `<tr><td class="mono">${esc(f.sender)}</td><td>${esc(f.kind)}${f.teach_in ? ` · ${t("Lerntelegramm")}` : ""}${f.bus_device ? ` · ${t("Bus-Aktor")}` : ""}</td><td class="muted">${f.count}×</td><td><button class="b sm" data-a="use-sender" data-v="${esc(f.sender)}">${t("Übernehmen")}</button></td></tr>`).join("")}</tbody></table>` : `<div class="muted">${t("Noch nichts empfangen.")}</div>`}</div>` : "";
+    return `<div class="overlay"><div class="dialog"><h2>${g.fromLearn ? t("Zuordnen") : `${t("Zeile")} ${g.row}`} – ${esc(d.type.name)} ${t("Adresse")} ${d.address}</h2>${g.fromLearn ? `<div class="note" style="margin:-6px 0 10px">${t("Zeile {row} · Funktion ist ein Vorschlag – bitte prüfen.", { row: g.row })}</div>` : ""}
       ${listen}
-      ${this.s.senders.length ? `<div class="field"><label>Bekannter Sender</label><select data-f="known"><option value="">– auswählen –</option>${this._senderOptions(true).map(([v, l]) => `<option value="${esc(v)}" ${v.startsWith(cleanHex(e.id).length === 8 ? idStr(hexToBytes(cleanHex(e.id))) + "|" + e.key : "#") ? "selected" : ""}>${esc(l)}</option>`).join("")}</select></div>` : ""}
-      <div class="field"><label>Sender-ID</label><div class="row"><input class="grow mono" data-f="id" value="${esc(e.id)}" placeholder="FE-D4-E9-47">
-        <button class="b" data-a="listen" ${l?.running ? "disabled" : ""}>Sender erfassen</button></div><div class="err" id="err-id"></div></div>
-      <div class="field"><label>Taste</label><select data-f="key">${keyOpts}</select></div>
-      <div class="field"><label>Funktion</label>
-        ${quick.length ? `<div class="row" style="gap:6px;margin-bottom:6px">${quick.map((k) => `<button class="b sm ${k === e.fn ? "p" : ""}" data-a="quick-fn" data-v="${k}">${esc(this.fnLabel(d, k).replace(/ \((Wippe|Einzeltaste)\)$/, ""))}</button>`).join("")}</div>` : ""}
+      ${this.s.senders.length ? `<div class="field"><label>${t("Bekannter Sender")}</label><select data-f="known"><option value="">– ${t("auswählen")} –</option>${this._senderOptions(true).map(([v, l]) => `<option value="${esc(v)}" ${v.startsWith(cleanHex(e.id).length === 8 ? idStr(hexToBytes(cleanHex(e.id))) + "|" + e.key : "#") ? "selected" : ""}>${esc(l)}</option>`).join("")}</select></div>` : ""}
+      <div class="field"><label>${t("Sender-ID")}</label><div class="row"><input class="grow mono" data-f="id" value="${esc(e.id)}" placeholder="FE-D4-E9-47">
+        <button class="b" data-a="listen" ${l?.running ? "disabled" : ""}>${t("Sender erfassen")}</button></div><div class="err" id="err-id"></div></div>
+      <div class="field"><label>${t("Taste")}</label><select data-f="key">${keyOpts}</select></div>
+      <div class="field"><label>${t("Funktion")}</label>
+        ${quick.length ? `<div class="row" style="gap:6px;margin-bottom:6px">${quick.map((k) => `<button class="b sm ${k === e.fn ? "p" : ""}" data-a="quick-fn" data-v="${k}">${esc(this.fnLabel(d, k).replace(/ \((Wippe|Einzeltaste|rocker|single button)\)$/, ""))}</button>`).join("")}</div>` : ""}
         <select data-f="fn">${fnOpts}</select>
-        ${sndType && !fitting.length && sndType !== "unknown" ? `<div class="note" style="color:var(--warning-color,#e65100)">Für „${esc(this.typeInfo(sndType)?.label || sndType)}“ ist am ${esc(d.type.name)} keine passende Funktion bekannt – bitte prüfen, ob das Gerät diesen Sendertyp überhaupt unterstützt.</div>` : ""}</div>
+        ${sndType && !fitting.length && sndType !== "unknown" ? `<div class="note" style="color:var(--warning-color,#e65100)">${t("Für „{type}“ ist am {dev} keine passende Funktion bekannt – bitte prüfen, ob das Gerät diesen Sendertyp überhaupt unterstützt.", { type: esc(this.typeInfo(sndType)?.label || sndType), dev: esc(d.type.name) })}</div>` : ""}</div>
       <div class="field"><label>${chLabel}</label>${ch}</div>
-      <div class="field"><label>Wert (8. Byte, z. B. Prozent oder Zeit)</label><input type="number" min="0" max="255" data-f="val" value="${e.val}"></div>
+      <div class="field"><label>${t("Wert (8. Byte, z. B. Prozent oder Zeit)")}</label><input type="number" min="0" max="255" data-f="val" value="${e.val}"></div>
       <div class="note mono" id="preview">${spaced(this._encode(e))}</div>
-      <div class="row" style="justify-content:flex-end;margin-top:12px"><button class="b" data-a="close">Abbrechen</button><button class="b p" data-a="edit-ok">Übernehmen</button></div>
-      <div class="note" style="margin-top:8px">„Übernehmen“ merkt die Änderung nur vor – geschrieben wird erst mit „Auf Gerät schreiben“.</div></div></div>`;
+      <div class="row" style="justify-content:flex-end;margin-top:12px"><button class="b" data-a="close">${t("Abbrechen")}</button><button class="b p" data-a="edit-ok">${t("Übernehmen")}</button></div>
+      <div class="note" style="margin-top:8px">${t("„Übernehmen“ merkt die Änderung nur vor – geschrieben wird erst mit „Auf Gerät schreiben“.")}</div></div></div>`;
   }
 
   _encode(e) {
@@ -866,24 +919,24 @@ class EltakoPctPanel extends HTMLElement {
   _confirmDialog() {
     const d = this.dev; const p = this.pendingFor(d.address);
     const rows = Object.keys(p).map(Number).sort((a, b) => a - b).map((r) => `<tr><td class="mono">${r}</td><td class="mono">${spaced(d.memory[r])}</td><td class="mono"><b>${spaced(p[r])}</b></td></tr>`).join("");
-    return `<div class="overlay"><div class="dialog"><h2>Auf ${esc(d.type.name)} (Adresse ${d.address}) schreiben?</h2>
-      <p class="muted">Der Bus wird kurz gesperrt. Vorher wird der Gerätespeicher automatisch gesichert, danach wird jede Zeile zur Kontrolle zurückgelesen.</p>
-      <table><thead><tr><th>Zeile</th><th>Bisher</th><th>Neu</th></tr></thead><tbody>${rows}</tbody></table>
-      <div class="row" style="justify-content:flex-end;margin-top:14px"><button class="b" data-a="close">Abbrechen</button><button class="b p" data-a="write">Jetzt schreiben</button></div></div></div>`;
+    return `<div class="overlay"><div class="dialog"><h2>${t("Auf {dev} (Adresse {a}) schreiben?", { dev: esc(d.type.name), a: d.address })}</h2>
+      <p class="muted">${t("Der Bus wird kurz gesperrt. Vorher wird der Gerätespeicher automatisch gesichert, danach wird jede Zeile zur Kontrolle zurückgelesen.")}</p>
+      <table><thead><tr><th>${t("Zeile")}</th><th>${t("Bisher")}</th><th>${t("Neu")}</th></tr></thead><tbody>${rows}</tbody></table>
+      <div class="row" style="justify-content:flex-end;margin-top:14px"><button class="b" data-a="close">${t("Abbrechen")}</button><button class="b p" data-a="write">${t("Jetzt schreiben")}</button></div></div></div>`;
   }
 
   _restoreDialog(g) {
-    const status = { ok: ["Änderungen", "w"], identical: ["identisch", "ok"], missing: ["Gerät fehlt", "e"], type_mismatch: ["anderer Gerätetyp", "e"], not_read: ["nicht gelesen", "e"] };
+    const status = { ok: [t("Änderungen"), "w"], identical: [t("identisch"), "ok"], missing: [t("Gerät fehlt"), "e"], type_mismatch: [t("anderer Gerätetyp"), "e"], not_read: [t("nicht gelesen"), "e"] };
     const rows = (g.diff || []).map((x) => {
       const [label, cls] = status[x.status] || [x.status, ""];
       return `<tr><td><input type="checkbox" data-f="rs" data-v="${x.address}" ${x.status === "ok" ? "" : "disabled"} ${g.sel.includes(x.address) ? "checked" : ""}></td>
-      <td class="mono">${x.address}</td><td>${esc(x.type)}${x.current_type ? ` → jetzt ${esc(x.current_type)}` : ""}</td><td><span class="badge ${cls}">${label}</span></td><td>${x.rows.length || ""}</td></tr>`;
+      <td class="mono">${x.address}</td><td>${esc(x.type)}${x.current_type ? ` → ${t("jetzt")} ${esc(x.current_type)}` : ""}</td><td><span class="badge ${cls}">${label}</span></td><td>${x.rows.length || ""}</td></tr>`;
     }).join("");
-    return `<div class="overlay"><div class="dialog"><h2>Sicherung wiederherstellen</h2>
-      <p class="muted">Verglichen mit dem zuletzt gelesenen Speicher. Vor dem Schreiben wird der Bus noch einmal komplett gelesen; es werden nur abweichende Zeilen geschrieben.</p>
-      ${g.diff ? `<table><thead><tr><th></th><th>Adr.</th><th>Gerät</th><th>Status</th><th>Zeilen</th></tr></thead><tbody>${rows}</tbody></table>` : `<div class="muted">Vergleiche…</div>`}
-      <div class="row" style="justify-content:flex-end;margin-top:14px"><button class="b" data-a="close">Abbrechen</button>
-      <button class="b p" data-a="restore" ${g.sel.length ? "" : "disabled"}>${g.sel.length} Gerät${g.sel.length === 1 ? "" : "e"} wiederherstellen</button></div></div></div>`;
+    return `<div class="overlay"><div class="dialog"><h2>${t("Sicherung wiederherstellen")}</h2>
+      <p class="muted">${t("Verglichen mit dem zuletzt gelesenen Speicher. Vor dem Schreiben wird der Bus noch einmal komplett gelesen; es werden nur abweichende Zeilen geschrieben.")}</p>
+      ${g.diff ? `<table><thead><tr><th></th><th>${t("Adr.")}</th><th>${t("Gerät")}</th><th>${t("Status")}</th><th>${t("Zeilen")}</th></tr></thead><tbody>${rows}</tbody></table>` : `<div class="muted">${t("Vergleiche…")}</div>`}
+      <div class="row" style="justify-content:flex-end;margin-top:14px"><button class="b" data-a="close">${t("Abbrechen")}</button>
+      <button class="b p" data-a="restore" ${g.sel.length ? "" : "disabled"}>${t(g.sel.length === 1 ? "1 Gerät wiederherstellen" : "{n} Geräte wiederherstellen", { n: g.sel.length })}</button></div></div></div>`;
   }
 
   // ----------------------------------------------------------------- events
@@ -974,14 +1027,14 @@ class EltakoPctPanel extends HTMLElement {
       }
       case "monitor-stop": this._ws("listen/stop").catch(() => {}); break;
       case "sender-del": await this._ws("senders/delete", { sender_id: v }); await this._loadSenders(); break;
-      case "senders-clear": { const r = await this._ws("senders/clear"); this._toast(`${r.removed} unbenannte Sender entfernt`); await this._loadSenders(); break; }
+      case "senders-clear": { const r = await this._ws("senders/clear"); this._toast(t("{n} unbenannte Sender entfernt", { n: r.removed })); await this._loadSenders(); break; }
       case "unassign": { const [addr, row, bit] = v.split("|").map(Number); this._unassign(addr, row, bit); break; }
       case "discard-all": s.pending = {}; if (s.site?.pending && Object.keys(s.site.pending).length) await this._savePending(false); this.render(); break;
       case "plan-save": await this._savePending(); break;
       case "site-open": await this._selectSite(v); break;
       case "site-del": {
         const x = s.sites.find((y) => y.id === v);
-        s.dialog = { type: "confirm", title: "Anlage entfernen?", text: `„${this.siteLabel(x)}“ wird mit gespeichertem Stand, Kanalnamen und vorgemerkten Änderungen aus Home Assistant entfernt. Die Geräte selbst bleiben unverändert; Sicherungen bleiben erhalten.`, ok: "Entfernen", danger: true,
+        s.dialog = { type: "confirm", title: t("Anlage entfernen?"), text: t("„{site}“ wird mit gespeichertem Stand, Kanalnamen und vorgemerkten Änderungen aus Home Assistant entfernt. Die Geräte selbst bleiben unverändert; Sicherungen bleiben erhalten.", { site: this.siteLabel(x) }), ok: t("Entfernen"), danger: true,
           run: async () => { this._applySites(await this._ws("sites/delete", { site: v }), true); const dv = await this._ws("devices"); s.devices = dv.devices; await this._loadSenders(); } };
         this.render(); break;
       }
@@ -991,7 +1044,7 @@ class EltakoPctPanel extends HTMLElement {
         try {
           const data = await this._ws("project/export");
           const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 1)], { type: "application/json" }));
-          const link = document.createElement("a"); link.href = url; link.download = `eltako-projekt-${new Date().toISOString().slice(0, 10)}.json`; link.click();
+          const link = document.createElement("a"); link.href = url; link.download = t("eltako-projekt-{date}.json", { date: new Date().toISOString().slice(0, 10) }); link.click();
           setTimeout(() => URL.revokeObjectURL(url), 2000);
         } catch (e) { s.error = this._msg(e); this.render(); }
         break;
@@ -1015,8 +1068,8 @@ class EltakoPctPanel extends HTMLElement {
       case "bridge-detect": await this._detect(); break;
       case "radio": {
         const sender = (s.radio.sender || "").toUpperCase();
-        if (!/^[0-9A-F]{2}(-[0-9A-F]{2}){3}$/.test(sender)) { s.error = "Sender-ID im Format FF-AA-80-01 eingeben."; this.render(); break; }
-        const r = await this._run(() => this._ws("radio/send", { sender_id: sender, action: v }), { teach_in: "Lerntelegramm gesendet", on: "Ein-Befehl gesendet", off: "Aus-Befehl gesendet" }[v]);
+        if (!/^[0-9A-F]{2}(-[0-9A-F]{2}){3}$/.test(sender)) { s.error = t("Sender-ID im Format FF-AA-80-01 eingeben."); this.render(); break; }
+        const r = await this._run(() => this._ws("radio/send", { sender_id: sender, action: v }), t({ teach_in: "Lerntelegramm gesendet", on: "Ein-Befehl gesendet", off: "Aus-Befehl gesendet" }[v]));
         if (r) { s.radio.last = r.frame; this.render(); }
         break;
       }
@@ -1035,7 +1088,7 @@ class EltakoPctPanel extends HTMLElement {
             this._replaceDevice(r.device); delete s.pending[addr]; rows += r.written_rows.length; this.render();
           }
           return rows;
-        }, (n) => `${n} Zeile(n) auf ${todo.length} Gerät(e) geschrieben und geprüft`);
+        }, (n) => t("{n} Zeile(n) auf {devs} Gerät(e) geschrieben und geprüft", { n, devs: todo.length }));
         await this._reloadSites();
         break;
       }
@@ -1044,8 +1097,8 @@ class EltakoPctPanel extends HTMLElement {
       case "clear-error": s.error = null; this.render(); break;
       case "close": if (s.dialog?.listen?.running) return; s.dialog = null; this.render(); break;
       case "scan": case "scan-list": {
-        if (Object.keys(s.pending).length && !confirm("Ungespeicherte Änderungen gehen beim Scan verloren. Fortfahren?")) return;
-        const r = await this._run(() => this._ws("scan", { read_memory: a === "scan" }), (x) => `${x.devices.filter((d) => !d.is_fam).length} Geräte gefunden`);
+        if (Object.keys(s.pending).length && !confirm(t("Ungespeicherte Änderungen gehen beim Scan verloren. Fortfahren?"))) return;
+        const r = await this._run(() => this._ws("scan", { read_memory: a === "scan" }), (x) => t("{n} Geräte gefunden", { n: x.devices.filter((d) => !d.is_fam).length }));
         if (r) {
           s.devices = r.devices; s.info.state = r.state; s.pending = {};
           await this._reloadSites(true); await this._loadSenders();
@@ -1054,16 +1107,16 @@ class EltakoPctPanel extends HTMLElement {
         break;
       }
       case "read": {
-        const r = await this._run(() => this._ws("device/read", { address: s.sel }), "Speicher gelesen");
+        const r = await this._run(() => this._ws("device/read", { address: s.sel }), t("Speicher gelesen"));
         if (r) { this._replaceDevice(r); delete s.pending[r.address]; this.render(); }
         break;
       }
-      case "identify": this._run(() => this._ws("device/identify", { address: s.sel }), "Gerät blinkt"); break;
+      case "identify": this._run(() => this._ws("device/identify", { address: s.sel }), t("Gerät blinkt")); break;
       case "discard": delete s.pending[s.sel]; if (s.site?.pending?.[String(s.sel)]) await this._savePending(false); this.render(); break;
       case "confirm-write": s.dialog = { type: "confirm-write" }; this.render(); break;
       case "write": {
         const d = this.dev; const rows = this.pendingFor(d.address); s.dialog = null;
-        const r = await this._run(() => this._ws("device/write", { address: d.address, rows }), (x) => `${x.written_rows.length} Zeile(n) geschrieben und geprüft · Sicherung ${x.backup_id}`);
+        const r = await this._run(() => this._ws("device/write", { address: d.address, rows }), (x) => t("{n} Zeile(n) geschrieben und geprüft · Sicherung {id}", { n: x.written_rows.length, id: x.backup_id }));
         if (r) { this._replaceDevice(r.device); delete s.pending[d.address]; await this._reloadSites(); }
         break;
       }
@@ -1071,21 +1124,21 @@ class EltakoPctPanel extends HTMLElement {
       case "add": {
         const d = this.dev; const g = d.type.groups.find((x) => x.number === +v);
         let row = null; for (let r = g.start; r < g.end; r++) if (isEmptyRow(this.rowValue(d, r))) { row = r; break; }
-        if (row === null) { s.error = `${g.label} ist voll.`; this.render(); return; }
+        if (row === null) { s.error = t("{group} ist voll.", { group: g.label }); this.render(); return; }
         this._openEdit(row);
         break;
       }
       case "clear-row": this.setPending(s.sel, +v, "0000000000000000"); this.render(); break;
       case "edit-ok": {
         const g = s.dialog; const id = cleanHex(g.e.id);
-        if (!/^[0-9a-f]{8}$/.test(id)) { this.shadowRoot.getElementById("err-id").textContent = "Die Sender-ID braucht 8 Hex-Zeichen, z. B. FE-D4-E9-47."; return; }
+        if (!/^[0-9a-f]{8}$/.test(id)) { this.shadowRoot.getElementById("err-id").textContent = t("Die Sender-ID braucht 8 Hex-Zeichen, z. B. FE-D4-E9-47."); return; }
         const addr = g.address ?? s.sel; const dv = s.devices.find((x) => x.address === addr);
         let row = g.row;
         if (g.fromLearn && dv) {
           const want = this.fnGroupFor(dv, g.e.fn);
           if (row < want.start || row >= want.end) {
             const nr = this.freeRow(dv, want);
-            if (nr === null) { s.error = `${want.label} von ${this.devLabel(dv)} ist voll.`; s.dialog = null; this.render(); return; }
+            if (nr === null) { s.error = t("{group} von {dev} ist voll.", { group: want.label, dev: this.devLabel(dv) }); s.dialog = null; this.render(); return; }
             row = nr;
           }
         }
@@ -1102,8 +1155,11 @@ class EltakoPctPanel extends HTMLElement {
       case "use-sender": s.dialog.e.id = v; s.dialog.listen = null; this.render(); break;
       case "probe": { const r = await this._run(() => this._ws("probe")); if (r) { s.probe = r; const i = await this._ws("info"); s.info = i; this.render(); } break; }
       case "bk-create": {
-        const name = this.shadowRoot.querySelector("[data-a=bk-name]")?.value || undefined;
-        const r = await this._run(() => this._ws("backup/create", name ? { name } : {}), (x) => `Sicherung mit ${x.devices} Geräten erstellt`);
+        // Default name built here (same format as the backend's) so that it is translated.
+        const now = new Date(); const p2 = (n) => String(n).padStart(2, "0");
+        const name = this.shadowRoot.querySelector("[data-a=bk-name]")?.value
+          || t("Sicherung {date}", { date: `${p2(now.getDate())}.${p2(now.getMonth() + 1)}.${now.getFullYear()} ${p2(now.getHours())}:${p2(now.getMinutes())}` });
+        const r = await this._run(() => this._ws("backup/create", name ? { name } : {}), (x) => t("Sicherung mit {n} Geräten erstellt", { n: x.devices }));
         if (r) { const dv = await this._ws("devices"); s.devices = dv.devices; s.info.state = dv.state; await this._loadBackups(); }
         break;
       }
@@ -1117,7 +1173,7 @@ class EltakoPctPanel extends HTMLElement {
         } catch (e) { s.error = this._msg(e); this.render(); }
         break;
       }
-      case "bk-delete": s.dialog = { type: "confirm", title: "Sicherung löschen?", text: `„${v}“ wird endgültig gelöscht.`, ok: "Löschen", danger: true,
+      case "bk-delete": s.dialog = { type: "confirm", title: t("Sicherung löschen?"), text: t("„{id}“ wird endgültig gelöscht.", { id: v }), ok: t("Löschen"), danger: true,
         run: async () => { await this._ws("backup/delete", { backup_id: v }); await this._loadBackups(); } }; this.render(); break;
       case "dlg-ok": { const g = s.dialog; s.dialog = null; this.render(); try { await g.run(); } catch (e) { s.error = this._msg(e); } this.render(); break; }
       case "bk-restore": {
@@ -1129,7 +1185,7 @@ class EltakoPctPanel extends HTMLElement {
       case "restore": {
         const g = s.dialog; s.dialog = null;
         const r = await this._run(() => this._ws("backup/restore", { backup_id: g.id, addresses: g.sel }),
-          (x) => `${x.results.filter((y) => y.status === "restored").length} Gerät(e) wiederhergestellt`);
+          (x) => t("{n} Gerät(e) wiederhergestellt", { n: x.results.filter((y) => y.status === "restored").length }));
         if (r) { const dv = await this._ws("devices"); s.devices = dv.devices; await this._loadBackups(); }
         break;
       }
@@ -1139,7 +1195,7 @@ class EltakoPctPanel extends HTMLElement {
   async _selectSite(id) {
     const s = this.s;
     if (Object.keys(s.pending).length && !Object.keys(s.site?.pending || {}).length && this.canWrite
-      && !confirm("Ungespeicherte Änderungen dieser Anlage gehen verloren. Fortfahren?")) { this.render(); return; }
+      && !confirm(t("Ungespeicherte Änderungen dieser Anlage gehen verloren. Fortfahren?"))) { this.render(); return; }
     try {
       const r = await this._ws("sites/select", { site: id });
       this._applySites(r, true);
@@ -1149,13 +1205,13 @@ class EltakoPctPanel extends HTMLElement {
   }
 
   async _detect() {
-    const r = await this._run(() => this._ws("sites/detect"), (x) => x.result.created ? `Neue Anlage ${x.result.site} angelegt` : `Anlage ${x.result.site} erkannt`);
+    const r = await this._run(() => this._ws("sites/detect"), (x) => x.result.created ? t("Neue Anlage {site} angelegt", { site: x.result.site }) : t("Anlage {site} erkannt", { site: x.result.site }));
     if (r) { this._applySites(r, true); this.s.sel = this.s.devices.find((d) => !d.is_fam)?.address ?? null; await this._loadSenders(); }
   }
 
   async _assistLoad() {
     const g = this.s.dialog; g.err = "";
-    if (g.stick && !/^[0-9A-F]{2}(-[0-9A-F]{2}){3}$/.test(g.stick)) { g.err = "Format: FF-AA-80-00"; this.render(); return; }
+    if (g.stick && !/^[0-9A-F]{2}(-[0-9A-F]{2}){3}$/.test(g.stick)) { g.err = t("Format: FF-AA-80-00"); this.render(); return; }
     try { const r = await this._ws("ha_senders/targets", g.stick ? { stick_base_id: g.stick } : {}); g.targets = r.targets; }
     catch (e) { g.err = this._msg(e); }
     this.render();
@@ -1169,8 +1225,8 @@ class EltakoPctPanel extends HTMLElement {
       const r = await this._ws("pct14/import", { xml, name });
       const x = r.result;
       this._applySites(r, true); const dv = await this._ws("devices"); this.s.devices = dv.devices; await this._loadSenders();
-      this._toast(`${x.created ? "Anlage angelegt" : "Anlage aktualisiert"}: ${x.devices} Geräte${x.unmapped.length ? `, ID-Tabelle noch nicht übernehmbar bei ${x.unmapped.join(", ")}` : ""}${x.kept_bus_data ? " – vorhandener Busstand bleibt maßgeblich" : ""}`);
-    } catch (e) { this.s.error = `PCT14-Import fehlgeschlagen: ${this._msg(e)}`; }
+      this._toast(`${x.created ? t("Anlage angelegt") : t("Anlage aktualisiert")}: ${t("{n} Geräte", { n: x.devices })}${x.unmapped.length ? `, ${t("ID-Tabelle noch nicht übernehmbar bei {list}", { list: x.unmapped.map(tb).join(", ") })}` : ""}${x.kept_bus_data ? ` – ${t("vorhandener Busstand bleibt maßgeblich")}` : ""}`);
+    } catch (e) { this.s.error = `${t("PCT14-Import fehlgeschlagen:")} ${this._msg(e)}`; }
     this.render();
   }
 
@@ -1180,31 +1236,31 @@ class EltakoPctPanel extends HTMLElement {
       const data = JSON.parse(await file.text());
       const r = await this._ws("project/import", { data });
       this._applySites(r, true); const dv = await this._ws("devices"); this.s.devices = dv.devices; await this._loadSenders();
-      this._toast(`Projekt importiert: ${r.result.created} neue, ${r.result.updated} aktualisierte Anlage(n)`);
-    } catch (e) { this.s.error = `Projekt-Import fehlgeschlagen: ${this._msg(e)}`; }
+      this._toast(t("Projekt importiert: {created} neue, {updated} aktualisierte Anlage(n)", { created: r.result.created, updated: r.result.updated }));
+    } catch (e) { this.s.error = `${t("Projekt-Import fehlgeschlagen:")} ${this._msg(e)}`; }
     this.render();
   }
 
   // ------------------------------------------------- laptop bridge (Web Serial)
   async _bridgeOpen() {
     const s = this.s;
-    if (!navigator.serial) { s.error = "Dieser Browser unterstützt Web Serial nicht."; this.render(); return; }
+    if (!navigator.serial) { s.error = t("Dieser Browser unterstützt Web Serial nicht."); this.render(); return; }
     let port;
     try { port = await navigator.serial.requestPort(); }
     catch (e) { if (e?.name !== "NotFoundError") { s.error = this._msg(e); this.render(); } return; }
     try {
       await port.open({ baudRate: FAM_BAUD });
       const info = port.getInfo ? port.getInfo() : {};
-      const usb = info.usbVendorId ? `USB ${info.usbVendorId.toString(16).padStart(4, "0")}:${(info.usbProductId || 0).toString(16).padStart(4, "0")}` : "serielles Gerät";
-      const label = `${usb} an ${navigator.userAgentData?.platform || navigator.platform || "diesem Computer"}`;
+      const usb = info.usbVendorId ? `USB ${info.usbVendorId.toString(16).padStart(4, "0")}:${(info.usbProductId || 0).toString(16).padStart(4, "0")}` : t("serielles Gerät");
+      const label = `${usb} ${t("an")} ${navigator.userAgentData?.platform || navigator.platform || t("diesem Computer")}`;
       const writer = port.writable.getWriter();
       const b = { port, writer, reader: null, label };
       this._bridge = b;
       b.unsub = await this._hass.connection.subscribeMessage((m) => {
-        if (m.tx) writer.write(hexToU8(m.tx)).catch((e) => { s.error = `Senden an den FAM14 fehlgeschlagen: ${this._msg(e)}`; this._bridgeClose(); });
-        if (m.detached) { s.error = "Ein anderer Browser hat die Laptop-Brücke übernommen."; this._bridgeClose(false); }
+        if (m.tx) writer.write(hexToU8(m.tx)).catch((e) => { s.error = `${t("Senden an den FAM14 fehlgeschlagen:")} ${this._msg(e)}`; this._bridgeClose(); });
+        if (m.detached) { s.error = t("Ein anderer Browser hat die Laptop-Brücke übernommen."); this._bridgeClose(false); }
       }, { type: `${D}/bridge/attach`, label });
-      b.onDisconnect = () => { s.error = "USB-Verbindung zum FAM14 getrennt."; this._bridgeClose(); };
+      b.onDisconnect = () => { s.error = t("USB-Verbindung zum FAM14 getrennt."); this._bridgeClose(); };
       navigator.serial.addEventListener("disconnect", b.onDisconnect);
       this._bridgeRead(b);
       s.bridge = { active: true, label };
@@ -1212,7 +1268,7 @@ class EltakoPctPanel extends HTMLElement {
       this.render();
       await this._detect();
     } catch (e) {
-      s.error = `Laptop-Brücke: ${this._msg(e)}`;
+      s.error = `${t("Laptop-Brücke")}: ${this._msg(e)}`;
       await this._bridgeClose();
       this.render();
     }
@@ -1277,8 +1333,8 @@ class EltakoPctPanel extends HTMLElement {
     try {
       const data = JSON.parse(await file.text());
       await this._ws("backup/import", { data, name: `Import ${file.name}` });
-      this._toast("Sicherung importiert"); await this._loadBackups();
-    } catch (e) { this.s.error = `Import fehlgeschlagen: ${this._msg(e)}`; this.render(); }
+      this._toast(t("Sicherung importiert")); await this._loadBackups();
+    } catch (e) { this.s.error = `${t("Import fehlgeschlagen:")} ${this._msg(e)}`; this.render(); }
   }
 }
 
