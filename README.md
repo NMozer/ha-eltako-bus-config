@@ -65,7 +65,7 @@ Der Browser reicht die Daten nur durch – Sicherungen, Namen und Zuordnungen la
 
 *Anlagen → PCT14-Export importieren* legt aus einer PCT14-XML-Datei eine Anlage an (oder aktualisiert die mit gleicher Basis-ID): Geräte, Kanal- und Gerätebeschreibungen, Sendernamen sowie die Liste der Busadressen, deren Zustand der FAM14 per Funk meldet. Ist die Anlage schon vom Bus gelesen, bleibt der Busstand maßgeblich und es werden nur Namen ergänzt.
 
-Die ID-Tabelle wird für den **FSB14** übernommen; die Zuordnung der PCT14-Einträge zu Speicherzeilen ist dort an echter Hardware geprüft. Bei anderen Gerätetypen werden die Einträge vorerst nur angezeigt. Einstellungszeilen (Laufzeiten usw.) enthält ein PCT14-Export nicht.
+Die ID-Tabelle wird für **FSB14, FSR14-4x und FUD14** übernommen; die Zuordnung der PCT14-Einträge zu Speicherzeilen ist dort an echter Hardware geprüft. Bei anderen Gerätetypen werden die Einträge vorerst nur angezeigt. Einstellungszeilen (Laufzeiten usw.) enthält ein PCT14-Export nicht.
 
 ### Home Assistant per Funkstick
 
@@ -117,7 +117,7 @@ Jeder Sender bekommt einen Typ (Wandtaster, Fenstergriff, Kontakt, Bewegungsmeld
 
 **Schnellwahl:** Im Zuordnen-Dialog stehen die wichtigsten Funktionen als Knöpfe bereit – beim FSB14 z. B. Richtungstaster und Zentral Auf/Ab für Wippen, Universaltaster sowie Zentral Auf, Ab und Stopp für Einzeltasten; bei Schalt- und Dimmaktoren Zentral Ein/Aus.
 
-Wandtaster lassen sich **als Wippe** (Richtungstaster, Taste 5/6) oder **als Einzeltasten** zuordnen. Speicherwerte der Einzeltasten: 1 = links oben, 2 = links unten, 3 = rechts oben, 4 = rechts unten (1 und 3 an realer Hardware bestätigt, 2 und 4 abgeleitet).
+Wandtaster lassen sich **als Wippe** (Richtungstaster, Taste 5/6) oder **als Einzeltasten** zuordnen. Speicherwerte der Einzeltasten: 1 = links oben, 2 = links unten, 3 = rechts oben, 4 = rechts unten (1, 3 und 4 an realer Hardware bestätigt, 2 abgeleitet).
 
 ## Typischer Ablauf
 
@@ -152,8 +152,9 @@ Beim Wiederherstellen prüft die Integration für jedes Gerät, ob Adresse, Ger�
 * **Busadressen vergeben** (Drehschalter Pos. 10 / „Adresse vergeben“) ist noch nicht eingebaut.
 * Unterstützte Gerätetypen mit ID-Tabelle: FSR14-1x/2x/4x, FSR14M-2x, F4SR14-LED, FSB14, FUD14, FUD14/800W, FSG14/1-10V, FDG14, FD2G14, FAE14SSR, FHK14, F4HK14, FMZ14, FTD14. Andere Geräte (FSU14, FMSR14, F3Z14D, FWZ14 …) werden erkannt und als Rohspeicher angezeigt.
 * Getestet gegen einen simulierten Bus, byte-genau gegen die Referenzbibliothek `eltako14bus` und an realer Hardware (Scan, Lesen, Schreiben mit Kontrolle, Lauschen). Lege vor dem ersten Schreiben trotzdem eine Sicherung an.
+* **FSR14-4x mit Firmware 1.1** (Modell `04 01 11 00`) reagiert nicht auf Bus-IDs von Tastereingängen wie dem FTS14EM (`00-00-10-NN`), sondern nur auf Funk-IDs. Mit Firmware 2.1 trat das nicht auf.
 * Lauschen funktioniert nur bei freiem Bus: Mit gesperrtem Bus gibt der FAM14 keine Funktelegramme an den USB-Port weiter.
-* PCT14-Import: ID-Tabellen werden bisher nur beim FSB14 übernommen (an Hardware geprüft). Für weitere Gerätetypen genügt je ein PCT14-Export plus Bus-Scan derselben Anlage zum Abgleich.
+* PCT14-Import: ID-Tabellen werden bisher bei FSB14, FSR14-4x und FUD14 übernommen (an Hardware geprüft). Für weitere Gerätetypen genügt je ein PCT14-Export plus Bus-Scan derselben Anlage zum Abgleich.
 * Ob der FAM14 Telegramme von Home Assistant (Funktest, Funkstick-Betrieb) in die Luft sendet bzw. Rückmeldungen funkt, hängt von seiner Betriebsart ab und ist vor dem Umstieg an der eigenen Anlage zu prüfen.
 
 ## Entwicklung

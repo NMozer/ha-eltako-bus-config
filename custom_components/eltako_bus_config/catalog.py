@@ -254,7 +254,7 @@ KEY_LABELS: dict[int, str] = {
     1: "Einzeltaste links oben",  # verified on hardware (FSB14, universal push button)
     2: "Einzeltaste links unten",
     3: "Einzeltaste rechts oben",  # verified on hardware (FSB14, universal push button)
-    4: "Einzeltaste rechts unten",
+    4: "Einzeltaste rechts unten",  # verified on hardware (FSR14-4x, function 23)
     5: "Wippe links",
     6: "Wippe rechts",
 }

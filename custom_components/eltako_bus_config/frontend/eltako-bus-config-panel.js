@@ -405,7 +405,7 @@ class EltakoPctPanel extends HTMLElement {
       ${ty.key === "UNKNOWN" ? `<div class="note" style="margin-top:8px">${t("Dieser Gerätetyp ist noch nicht im Katalog – nur der Rohspeicher ist verfügbar.")}</div>` : ""}
       <div class="subtabs">${tabs.map(([k, l]) => `<button data-a="sub" data-v="${k}" class="${s.sub === k ? "on" : ""}">${l}</button>`).join("")}</div>
       ${body}
-      ${n ? `<div class="pendingbar"><b>${n > 1 ? tr("{n} ungespeicherte Änderungen", { n }) : tr("1 ungespeicherte Änderung")}</b><span class="grow"></span>
+      ${n ? `<div class="pendingbar"><b>${n > 1 ? t("{n} ungespeicherte Änderungen", { n }) : t("1 ungespeicherte Änderung")}</b><span class="grow"></span>
         <button class="b" data-a="discard">${t("Verwerfen")}</button>${this.canWrite ? `<button class="b p" data-a="confirm-write" ${s.busy ? "disabled" : ""}>${t("Auf Gerät schreiben")}</button>` : `<button class="b p" data-a="plan-save">${t("Vormerken")}</button>`}</div>` : ""}
     </div>`;
   }

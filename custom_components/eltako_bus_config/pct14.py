@@ -4,8 +4,8 @@ A PCT14 export describes one FAM14 installation: the FAM14 itself (base ID,
 operating mode, list of bus addresses whose state it transmits by radio) and
 every bus device with its header, channel descriptions and ID table entries.
 
-Mapping of ID table entries to memory rows has been verified for the FSB14
-against a bus read of the same installation (row = first ID row + entry - 1,
+Mapping of ID table entries to memory rows has been verified for the FSB14,
+FSR14-4x and FUD14 against a bus read of the same installation (row = first ID row + entry - 1,
 entry_id = sender ID as little-endian integer). For other device types the
 entries are kept for display only until they are verified the same way.
 """
@@ -21,7 +21,8 @@ from .protocol import id_to_str
 FORMAT = "pct14_xml"
 
 # Device types whose entry_number -> memory row mapping was checked on real hardware
-VERIFIED_ID_ROWS: frozenset[str] = frozenset({"FSB14"})
+# (FSB14 by the maintainer, FSR14-4x and FUD14 by a contributor with PCT14 v5.0 exports)
+VERIFIED_ID_ROWS: frozenset[str] = frozenset({"FSB14", "FSR14_4x", "FUD14"})
 
 MAX_XML_SIZE = 5 * 1024 * 1024
 

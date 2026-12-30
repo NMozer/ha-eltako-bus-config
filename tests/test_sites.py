@@ -247,3 +247,19 @@ async def test_ha_sender_targets_list_channels_of_all_installations(tmp_path):
         (0, "Nord links", ["00-00-B0-01"]), (1, "Nord rechts", ["00-00-B0-02"])]
     assert all(t["known"] for t in targets)
     assert {t["address"] for t in targets} == {1, 3}  # the meter has no ID table
+
+
+@pytest.mark.parametrize(("model", "size", "blocks"), [("04012100", 4, 256), ("04043400", 1, 256)])
+def test_pct14_rows_for_fsr14_4x_and_fud14(model, size, blocks):
+    """Verified by a contributor: PCT14 entry N is memory row N + 7 (ID table starts at row 8)."""
+    dev = {"name": "", "description": "", "address": 7, "size": size, "memory_size": blocks, "model": model,
+           "offsetfirstblock": 8, "channels": {},
+           "entries": [{"number": 1, "id": "FE-12-34-56", "function": 3, "key": 5, "channel": 1, "value": 0,
+                        "description": ""},
+                       {"number": 5, "id": "FE-AB-CD-01", "function": 23, "key": 4, "channel": 1, "value": 0,
+                        "description": ""}]}
+    memory, ok = pct14.device_memory(dev)
+    assert ok
+    assert memory[8] == "fe12345605030100"
+    assert memory[12] == "feabcd0104170100"
+    assert memory[9] == "00" * 8 and memory[0] is None

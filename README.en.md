@@ -65,7 +65,7 @@ The browser only passes the data through – backups, names and assignments go s
 
 *Installations → Import PCT14 export* creates an installation from a PCT14 XML file (or updates the one with the same base ID): devices, channel and device descriptions, sender names and the list of bus addresses whose state the FAM14 reports via radio. If the installation has already been read from the bus, the bus state stays authoritative and only names are added.
 
-The ID table is taken over for the **FSB14**; the mapping of PCT14 entries to memory rows has been verified on real hardware there. For other device types the entries are only displayed for now. A PCT14 export contains no settings rows (running times etc.).
+The ID table is taken over for the **FSB14, FSR14-4x and FUD14**; the mapping of PCT14 entries to memory rows has been verified on real hardware there. For other device types the entries are only displayed for now. A PCT14 export contains no settings rows (running times etc.).
 
 ### Home Assistant via radio stick
 
@@ -117,7 +117,7 @@ Every sender gets a type (wall switch, window handle, contact, motion detector, 
 
 **Quick selection:** the assign dialog offers the most important functions as buttons – on the FSB14 e.g. direction push button and central up/down for rockers, universal push button and central up, down and stop for single buttons; on switching and dimming actuators central on/off.
 
-Wall switches can be assigned **as a rocker** (direction push button, button 5/6) or **as single buttons**. Memory values of the single buttons: 1 = top left, 2 = bottom left, 3 = top right, 4 = bottom right (1 and 3 confirmed on real hardware, 2 and 4 derived).
+Wall switches can be assigned **as a rocker** (direction push button, button 5/6) or **as single buttons**. Memory values of the single buttons: 1 = top left, 2 = bottom left, 3 = top right, 4 = bottom right (1, 3 and 4 confirmed on real hardware, 2 derived).
 
 ## Typical workflow
 
@@ -152,8 +152,9 @@ When restoring, the integration checks for every device whether address, device 
 * **Assigning bus addresses** (rotary switch pos. 10 / "assign address") is not implemented yet.
 * Supported device types with ID table: FSR14-1x/2x/4x, FSR14M-2x, F4SR14-LED, FSB14, FUD14, FUD14/800W, FSG14/1-10V, FDG14, FD2G14, FAE14SSR, FHK14, F4HK14, FMZ14, FTD14. Other devices (FSU14, FMSR14, F3Z14D, FWZ14 …) are detected and shown as raw memory.
 * Tested against a simulated bus, byte-exact against the reference library `eltako14bus` and on real hardware (scan, read, write with verification, listen). Still, create a backup before writing for the first time.
+* **FSR14-4x with firmware 1.1** (model `04 01 11 00`) ignores bus IDs of push-button inputs such as the FTS14EM (`00-00-10-NN`) and only reacts to radio IDs. This was not seen with firmware 2.1.
 * Listening only works with an unlocked bus: with the bus locked, the FAM14 does not pass radio telegrams on to the USB port.
-* PCT14 import: so far ID tables are only taken over for the FSB14 (verified on hardware). For further device types, one PCT14 export plus a bus scan of the same installation are enough for the comparison.
+* PCT14 import: so far ID tables are taken over for the FSB14, FSR14-4x and FUD14 (verified on hardware). For further device types, one PCT14 export plus a bus scan of the same installation are enough for the comparison.
 * Whether the FAM14 transmits telegrams from Home Assistant (radio test, radio stick operation) over the air or sends feedback via radio depends on its operating mode and must be checked on your own installation before switching over.
 
 ## Development
